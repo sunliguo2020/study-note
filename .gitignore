@@ -25,3 +25,16 @@ npm-debug.log*
 # 临时文件
 *.tmp
 *.temp
+/爬虫/**/*.[jJ][pP][gG]
+/爬虫/**/*.[jJ][pP][eE][gG]
+/爬虫/**/*.[pP][nN][gG]
+/爬虫/**/*.[gG][iI][fF]
+/爬虫/**/*.[bB][mM][pP]
+/爬虫/**/*.[wW][eE][bB][pP]
+/爬虫/**/*.[tT][iI][fF]
+/爬虫/**/*.[tT][iI][fF][fF]
+/爬虫/**/*.[sS][vV][gG]
+/爬虫/**/*.[iI][cC][oO]
+/爬虫/**/*.[aA][vV][iI][fF]
+/爬虫/**/*.[hH][eE][iI][cC]
+/爬虫/**/*.[hH][eE][iI][fF]
