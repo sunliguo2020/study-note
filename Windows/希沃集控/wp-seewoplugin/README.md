@@ -7,12 +7,12 @@
 1. 将 `wp-seewoplugin` 目录上传到 WordPress 的 `wp-content/plugins` 目录。
 2. 在 WordPress 后台启用 **校园希沃一体机集控**。
 3. 打开 **设置 → 希沃设备上报**，复制自动生成的 API 令牌。可在此页面保存新令牌以立即吊销旧令牌。
-4. 确保 WordPress 使用 HTTPS，并按照 [Windows 工具说明](../ThreatIntelFirewallTool/README.md#上报到-wordpress-后台) 将 REST API 地址和令牌配置到设备。
+4. 按照 [Windows 工具说明](../ThreatIntelFirewallTool/README.md#上报到-wordpress-后台) 将 REST API 地址和令牌配置到设备。优先使用 HTTPS；HTTP 仅建议在可信内网临时使用。
 
 ## 设备上报 API
 
 - 方法：`POST`
-- 地址：`https://<WordPress 域名>/wp-json/study-note-seewo/v1/report`
+- 地址：`https://<WordPress 域名>/wp-json/study-note-seewo/v1/report`（可信内网也可使用 `http://`）
 - 请求头：`Authorization: Bearer <API 令牌>`
 - 内容类型：`application/json`
 

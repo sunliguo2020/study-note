@@ -37,8 +37,8 @@ internal static class Program
         if (!TryParseArguments(args, out quiet, out configureReporting, out reportUrl, out reportToken))
         {
             MessageBox.Show(
-                "Usage: StudyNoteThreatIntel.exe [--quiet] [--report-url <https-url> --report-token <token>]\n" +
-                "       StudyNoteThreatIntel.exe [--quiet] --configure-reporting --report-url <https-url> --report-token <token>",
+                "Usage: StudyNoteThreatIntel.exe [--quiet] [--report-url <url> --report-token <token>]\n" +
+                "       StudyNoteThreatIntel.exe [--quiet] --configure-reporting --report-url <url> --report-token <token>",
                 "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 2;
         }
@@ -352,14 +352,14 @@ internal static class Program
         if (token.Length < 32 ||
             token.Any(character => character < 0x21 || character > 0x7e) ||
             !Uri.TryCreate(endpoint, UriKind.Absolute, out endpointUri) ||
-            endpointUri.Scheme != Uri.UriSchemeHttps ||
+            (endpointUri.Scheme != Uri.UriSchemeHttps && endpointUri.Scheme != Uri.UriSchemeHttp) ||
             endpointUri.UserInfo.Length != 0 ||
             endpointUri.Query.Length != 0 ||
             endpointUri.Fragment.Length != 0 ||
             !endpointUri.AbsolutePath.TrimEnd('/').EndsWith(ReportEndpointPath, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(
-                "Backend reporting requires the HTTPS report URL and an API token of at least 32 non-space characters.");
+                "Backend reporting requires an HTTP or HTTPS report URL and an API token of at least 32 non-space characters.");
         }
 
         return new ReportingConfiguration(endpointUri, token);

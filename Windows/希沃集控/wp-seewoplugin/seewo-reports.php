@@ -263,7 +263,7 @@ final class StudyNote_Seewo_Threat_Reports
             </p>
 
             <h2>API 令牌</h2>
-            <p>请仅将此令牌配置到受信任的设备端，并通过 HTTPS 上报。保存新令牌后，旧令牌立即失效。</p>
+            <p>请仅将此令牌配置到受信任的设备端并优先通过 HTTPS 上报。HTTP 会明文传输令牌和设备信息，仅建议在可信内网临时使用。保存新令牌后，旧令牌立即失效。</p>
             <form method="post" action="options.php">
                 <?php settings_fields('sn_seewo_reports_settings'); ?>
                 <input
