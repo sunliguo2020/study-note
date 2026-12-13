@@ -6,7 +6,7 @@
 
 1. 将 `wp-seewoplugin` 目录上传到 WordPress 的 `wp-content/plugins` 目录。
 2. 在 WordPress 后台启用 **校园希沃一体机集控**。
-3. 打开 **设置 → 希沃设备上报**，复制页面显示的接口地址和 API 令牌。点击“随机生成并保存新令牌”可轮换令牌，旧令牌随即失效。
+3. 打开 **设置 → 希沃设备上报**，复制页面显示的接口地址和 API 令牌。点击“随机生成并保存新令牌”可生成 32 位令牌，旧令牌随即失效。
 4. 按照 [Windows 工具说明](../ThreatIntelFirewallTool/README.md#上报到-wordpress-后台) 将 REST API 地址和令牌配置到设备。优先使用 HTTPS；HTTP 仅建议在可信内网临时使用。
 
 ## 设备上报 API

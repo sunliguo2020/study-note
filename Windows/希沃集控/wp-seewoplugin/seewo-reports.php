@@ -51,7 +51,7 @@ final class StudyNote_Seewo_Threat_Reports
         dbDelta($sql);
 
         if (get_option(self::OPTION_TOKEN, false) === false) {
-            add_option(self::OPTION_TOKEN, wp_generate_password(48, false, false), '', false);
+            add_option(self::OPTION_TOKEN, wp_generate_password(32, false, false), '', false);
         }
     }
 
@@ -180,7 +180,7 @@ final class StudyNote_Seewo_Threat_Reports
         }
 
         check_admin_referer('sn_seewo_generate_token');
-        $token = wp_generate_password(48, false, false);
+        $token = wp_generate_password(32, false, false);
         update_option(self::OPTION_TOKEN, $token, false);
         if (!hash_equals($token, (string) get_option(self::OPTION_TOKEN, ''))) {
             wp_die('Unable to save the new Seewo report token.');
@@ -253,7 +253,7 @@ final class StudyNote_Seewo_Threat_Reports
         <div class="wrap">
             <h1>希沃设备威胁封堵上报</h1>
             <?php if ($token_generated) : ?>
-                <div class="notice notice-success is-dismissible"><p>已随机生成并保存新令牌，旧令牌已失效。</p></div>
+                <div class="notice notice-success is-dismissible"><p>已随机生成并保存新的 32 位令牌，旧令牌已失效。</p></div>
             <?php endif; ?>
             <?php if ($database_error !== '') : ?>
                 <div class="notice notice-error"><p>无法读取设备上报数据：<?php echo esc_html($database_error); ?></p></div>

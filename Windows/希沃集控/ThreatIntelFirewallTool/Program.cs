@@ -23,6 +23,7 @@ internal static class Program
     private const int AddressesPerRule = 100;
     private const string ToolVersion = "1.0.0";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
+    private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
     private static readonly Regex DomainPattern = new Regex(
         @"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$",
         RegexOptions.Compiled);
@@ -32,13 +33,20 @@ internal static class Program
     {
         bool quiet;
         bool configureReporting;
+        bool useEmbeddedReportUrl;
         string reportUrl;
         string reportToken;
-        if (!TryParseArguments(args, out quiet, out configureReporting, out reportUrl, out reportToken))
+        if (!TryParseArguments(
+            args,
+            out quiet,
+            out configureReporting,
+            out useEmbeddedReportUrl,
+            out reportUrl,
+            out reportToken))
         {
             MessageBox.Show(
-                "Usage: StudyNoteThreatIntel.exe [--quiet] [--report-url <url> --report-token <token>]\n" +
-                "       StudyNoteThreatIntel.exe [--quiet] --configure-reporting --report-url <url> --report-token <token>",
+                "Usage: StudyNoteThreatIntel.exe [--quiet] [--token=<32-character-token>]\n" +
+                "       StudyNoteThreatIntel.exe [--quiet] [--report-url <url> --report-token <token>]",
                 "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 2;
         }
@@ -53,6 +61,10 @@ internal static class Program
                 throw new InvalidOperationException("Administrator privileges are required.");
             }
 
+            if (useEmbeddedReportUrl)
+            {
+                reportUrl = LoadEmbeddedReportUrl();
+            }
             if (reportUrl != null)
             {
                 SaveReportingConfiguration(reportUrl, reportToken);
@@ -191,11 +203,13 @@ internal static class Program
         string[] args,
         out bool quiet,
         out bool configureReporting,
+        out bool useEmbeddedReportUrl,
         out string reportUrl,
         out string reportToken)
     {
         quiet = false;
         configureReporting = false;
+        useEmbeddedReportUrl = false;
         reportUrl = null;
         reportToken = null;
 
@@ -229,17 +243,49 @@ internal static class Program
                 }
                 reportToken = args[++index];
             }
+            else if (args[index].StartsWith("--token=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (reportToken != null || reportUrl != null)
+                {
+                    return false;
+                }
+
+                reportToken = args[index].Substring("--token=".Length);
+                useEmbeddedReportUrl = reportToken.Length == 32 &&
+                    reportToken.All(character =>
+                        (character >= 'A' && character <= 'Z') ||
+                        (character >= 'a' && character <= 'z') ||
+                        (character >= '0' && character <= '9'));
+                if (!useEmbeddedReportUrl)
+                {
+                    return false;
+                }
+            }
             else
             {
                 return false;
             }
         }
 
+        if (useEmbeddedReportUrl)
+        {
+            return reportUrl == null && reportToken != null && !configureReporting;
+        }
         if ((reportUrl == null) != (reportToken == null))
         {
             return false;
         }
         return !configureReporting || reportUrl != null;
+    }
+
+    private static string LoadEmbeddedReportUrl()
+    {
+        List<string> values = LoadValues(ReportUrlResource);
+        if (values.Count != 1)
+        {
+            throw new InvalidDataException("The embedded backend report URL is missing or invalid.");
+        }
+        return values[0];
     }
 
     private static void SaveReportingConfiguration(string endpoint, string token)

@@ -29,18 +29,15 @@
 
 ## 上报到 WordPress 后台
 
-启用 WordPress 插件后，在 **设置 → 希沃设备上报** 复制 API 令牌。可由希沃集控系统统一下发 EXE 和参数：
+启用 WordPress 插件后，在 **设置 → 希沃设备上报** 点击“随机生成并保存新令牌”，再复制 32 位 API 令牌。编译时，[report-url.txt](./report-url.txt) 中的上报地址会嵌入 EXE；URL 不是秘密，修改地址后需重新编译。希沃集控部署使用以下单独文件名：
 
 ```bat
-StudyNoteThreatIntel.exe --quiet --report-url "http://<WordPress 内网地址>/wp-json/study-note-seewo/v1/report" --report-token "<API 令牌>"
+build.bat StudyNoteThreatIntel-50char.exe
+StudyNoteThreatIntel-50char.exe --quiet --token=<32位API令牌>
 ```
 
-工具会先生成 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`，并将其权限限制为仅 `SYSTEM` 和本机管理员可访问，然后静默执行封堵并上报。若只需预先写入后台配置而暂不封堵，可执行：
+静默参数长度为 48 个字符（不含令牌占位符的尖括号），符合希沃集控 50 字符限制。首次运行时，工具会将内嵌 URL 和令牌写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`，并限制为仅 `SYSTEM` 和本机管理员可访问，然后静默执行封堵并上报。后续运行可只传 `--quiet`，继续使用本机已保存的配置。
 
-```bat
-StudyNoteThreatIntel.exe --quiet --configure-reporting --report-url "http://<WordPress 内网地址>/wp-json/study-note-seewo/v1/report" --report-token "<API 令牌>"
-```
-
-`--report-url` 和 `--report-token` 必须同时提供；URL 可使用 HTTP 或 HTTPS，并须指向插件上报接口。HTTP 不加密请求内容，API 令牌和设备信息可能被同一网络中的其他人截获；仅在可信内网使用，条件允许时仍应启用 HTTPS。命令行参数中的令牌也可能被有权限查看进程命令行或集控任务记录的管理员看到，应通过受信任的部署通道下发并避免写入公开日志。若不传入这两个参数，工具会沿用已有的 `reporting.ini`；该文件不存在时保持原行为且不发送上报。
+此方案不会把令牌写入 EXE，但令牌会出现在集控参数中，可能被能查看部署配置的管理员读取。HTTP 不加密请求内容，令牌和设备信息可能被网络中的其他人截获；仅在可信内网使用，条件允许时仍应启用 HTTPS。若令牌曾以 48 位格式生成，请先点击后台按钮轮换为新的 32 位令牌。工具仍支持手动的 `--report-url <url> --report-token <token>` 参数及预先配置 `reporting.ini` 的方式。
 
 封堵成功后，工具自动提交设备 IPv4、MAC、计算机名、工具版本和 `completed` 状态；封堵异常时会尝试提交 `failed` 状态。上报成功后 WordPress 才会确认接收；成功封堵但上报失败时工具以退出码 `3` 结束并记录错误。上报错误和响应信息写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\install.log`，不会记录令牌。
