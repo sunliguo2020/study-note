@@ -445,11 +445,11 @@ final class StudyNote_Seewo_Threat_Reports
             : '';
         $orderby = in_array($requested_orderby, array('ip', 'mac', 'last_reported_at'), true)
             ? $requested_orderby
-            : 'mac';
+            : 'last_reported_at';
         $requested_order = isset($_POST['order']) && is_string($_POST['order'])
             ? sanitize_key(wp_unslash($_POST['order']))
             : '';
-        $order = $requested_order === 'desc' ? 'desc' : 'asc';
+        $order = $requested_order === 'asc' ? 'asc' : 'desc';
         wp_safe_redirect(
             add_query_arg(
                 array(
@@ -615,16 +615,14 @@ final class StudyNote_Seewo_Threat_Reports
         $requested_orderby = isset($_GET['orderby']) && is_string($_GET['orderby'])
             ? sanitize_key(wp_unslash($_GET['orderby']))
             : '';
-        $orderby = $requested_orderby !== '' ? $requested_orderby : 'mac';
+        $orderby = $requested_orderby !== '' ? $requested_orderby : 'last_reported_at';
         if (!in_array($orderby, array('ip', 'mac', 'last_reported_at'), true)) {
-            $orderby = 'mac';
+            $orderby = 'last_reported_at';
         }
         $requested_order = isset($_GET['order']) && is_string($_GET['order'])
             ? sanitize_key(wp_unslash($_GET['order']))
             : '';
-        $order = $requested_order === 'desc'
-            ? 'desc'
-            : 'asc';
+        $order = $requested_order === 'asc' ? 'asc' : 'desc';
         $per_page = 50;
         $current_page = isset($_GET['paged']) && is_scalar($_GET['paged'])
             ? max(1, absint($_GET['paged']))
@@ -772,24 +770,25 @@ final class StudyNote_Seewo_Threat_Reports
                     });
                 }
 
-                var rawButtons = document.querySelectorAll('.sn-seewo-open-raw');
-                for (var rawIndex = 0; rawIndex < rawButtons.length; rawIndex++) {
-                    rawButtons[rawIndex].addEventListener('click', function () {
-                        var dialog = document.getElementById(this.getAttribute('data-dialog-target'));
+                document.addEventListener('click', function (event) {
+                    var target = event.target;
+                    if (!target || typeof target.closest !== 'function') {
+                        return;
+                    }
+
+                    var openButton = target.closest('.sn-seewo-open-raw');
+                    if (openButton) {
+                        var dialog = document.getElementById(openButton.getAttribute('data-dialog-target'));
                         if (dialog && typeof dialog.showModal === 'function') {
                             dialog.showModal();
                         }
-                    });
-                }
+                        return;
+                    }
 
-                var rawDialogs = document.querySelectorAll('.sn-seewo-raw-dialog');
-                for (var dialogIndex = 0; dialogIndex < rawDialogs.length; dialogIndex++) {
-                    rawDialogs[dialogIndex].addEventListener('click', function (event) {
-                        if (event.target === this) {
-                            this.close();
-                        }
-                    });
-                }
+                    if (target.classList.contains('sn-seewo-raw-dialog') && typeof target.close === 'function') {
+                        target.close();
+                    }
+                });
             })();
             </script>
 
