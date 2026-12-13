@@ -29,21 +29,18 @@
 
 ## 上报到 WordPress 后台
 
-启用 WordPress 插件后，在 **设置 → 希沃设备上报** 复制 API 令牌。在每台设备上以管理员身份创建：
-
-`%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`
-
-文件内容如下，将地址替换为实际 WordPress HTTPS 域名，并填入后台生成的令牌：
-
-```ini
-url=https://<WordPress 域名>/wp-json/study-note-seewo/v1/report
-token=<API 令牌>
-```
-
-此文件包含可上报的 API 令牌，请限制为仅 `SYSTEM` 和 `Administrators` 可访问：
+启用 WordPress 插件后，在 **设置 → 希沃设备上报** 复制 API 令牌。可由希沃集控系统统一下发 EXE 和参数：
 
 ```bat
-icacls "%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini" /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)"
+StudyNoteThreatIntel.exe --quiet --report-url "https://<WordPress 域名>/wp-json/study-note-seewo/v1/report" --report-token "<API 令牌>"
 ```
 
-配置文件缺失时，工具保持原行为且不发送上报；配置文件存在但格式、HTTPS 地址或令牌无效时，工具会停止执行并记录错误。封堵操作成功后，工具自动提交设备 IPv4、MAC、计算机名、工具版本和 `completed` 状态；封堵异常时会尝试提交 `failed` 状态。上报成功后 WordPress 才会确认接收；成功封堵但上报失败时工具以退出码 `3` 结束并记录错误。上报错误和响应信息写入上述日志，但不会记录令牌。
+工具会先生成 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`，并将其权限限制为仅 `SYSTEM` 和本机管理员可访问，然后静默执行封堵并上报。若只需预先写入后台配置而暂不封堵，可执行：
+
+```bat
+StudyNoteThreatIntel.exe --quiet --configure-reporting --report-url "https://<WordPress 域名>/wp-json/study-note-seewo/v1/report" --report-token "<API 令牌>"
+```
+
+`--report-url` 和 `--report-token` 必须同时提供；URL 必须使用 HTTPS 并指向插件上报接口。命令行参数中的令牌可能被有权限查看进程命令行或集控任务记录的管理员看到，应通过受信任的部署通道下发并避免写入公开日志。若不传入这两个参数，工具会沿用已有的 `reporting.ini`；该文件不存在时保持原行为且不发送上报。
+
+封堵成功后，工具自动提交设备 IPv4、MAC、计算机名、工具版本和 `completed` 状态；封堵异常时会尝试提交 `failed` 状态。上报成功后 WordPress 才会确认接收；成功封堵但上报失败时工具以退出码 `3` 结束并记录错误。上报错误和响应信息写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\install.log`，不会记录令牌。

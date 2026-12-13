@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -29,10 +30,15 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        bool quiet = args.Length == 1 && String.Equals(args[0], "--quiet", StringComparison.OrdinalIgnoreCase);
-        if (args.Length > 0 && !quiet)
+        bool quiet;
+        bool configureReporting;
+        string reportUrl;
+        string reportToken;
+        if (!TryParseArguments(args, out quiet, out configureReporting, out reportUrl, out reportToken))
         {
-            MessageBox.Show("Usage: StudyNoteThreatIntel.exe [--quiet]",
+            MessageBox.Show(
+                "Usage: StudyNoteThreatIntel.exe [--quiet] [--report-url <https-url> --report-token <token>]\n" +
+                "       StudyNoteThreatIntel.exe [--quiet] --configure-reporting --report-url <https-url> --report-token <token>",
                 "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 2;
         }
@@ -42,12 +48,28 @@ internal static class Program
         try
         {
             Logger.Initialize();
-            reportingConfiguration = LoadReportingConfiguration();
             if (!IsAdministrator())
             {
                 throw new InvalidOperationException("Administrator privileges are required.");
             }
 
+            if (reportUrl != null)
+            {
+                SaveReportingConfiguration(reportUrl, reportToken);
+            }
+            if (configureReporting)
+            {
+                Logger.Write("Backend reporting configuration saved.");
+                if (!quiet)
+                {
+                    MessageBox.Show(
+                        "Backend reporting configuration saved. Log: " + Logger.LogPath,
+                        "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                return 0;
+            }
+
+            reportingConfiguration = LoadReportingConfiguration();
             List<string> addresses = LoadValues("ThreatIntelFirewallTool.firewall-ips.txt");
             List<string> domains = LoadValues("ThreatIntelFirewallTool.hosts-domains.txt");
             List<string> domainsToRemove = LoadValues("ThreatIntelFirewallTool.hosts-remove.txt");
@@ -165,6 +187,110 @@ internal static class Program
         }
     }
 
+    private static bool TryParseArguments(
+        string[] args,
+        out bool quiet,
+        out bool configureReporting,
+        out string reportUrl,
+        out string reportToken)
+    {
+        quiet = false;
+        configureReporting = false;
+        reportUrl = null;
+        reportToken = null;
+
+        for (int index = 0; index < args.Length; index++)
+        {
+            if (String.Equals(args[index], "--quiet", StringComparison.OrdinalIgnoreCase))
+            {
+                quiet = true;
+            }
+            else if (String.Equals(args[index], "--configure-reporting", StringComparison.OrdinalIgnoreCase))
+            {
+                if (configureReporting)
+                {
+                    return false;
+                }
+                configureReporting = true;
+            }
+            else if (String.Equals(args[index], "--report-url", StringComparison.OrdinalIgnoreCase))
+            {
+                if (reportUrl != null || index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                reportUrl = args[++index];
+            }
+            else if (String.Equals(args[index], "--report-token", StringComparison.OrdinalIgnoreCase))
+            {
+                if (reportToken != null || index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                reportToken = args[++index];
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if ((reportUrl == null) != (reportToken == null))
+        {
+            return false;
+        }
+        return !configureReporting || reportUrl != null;
+    }
+
+    private static void SaveReportingConfiguration(string endpoint, string token)
+    {
+        ReportingConfiguration configuration = CreateReportingConfiguration(endpoint, token);
+        string directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "StudyNote", "ThreatIntelFirewallTool");
+        string path = Path.Combine(directory, "reporting.ini");
+        string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        FileSecurity security = CreateReportingConfigSecurity();
+
+        try
+        {
+            using (FileStream stream = new FileStream(
+                temporaryPath,
+                FileMode.CreateNew,
+                FileSystemRights.FullControl,
+                FileShare.None,
+                4096,
+                FileOptions.WriteThrough,
+                security))
+            using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                writer.WriteLine("url=" + configuration.Endpoint.AbsoluteUri);
+                writer.WriteLine("token=" + configuration.Token);
+                writer.Flush();
+                stream.Flush(true);
+            }
+
+            if (File.Exists(path))
+            {
+                File.Replace(temporaryPath, path, null);
+            }
+            else
+            {
+                File.Move(temporaryPath, path);
+            }
+
+            File.SetAccessControl(path, security);
+            Logger.Write("Saved backend reporting configuration to: {0}", path);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+    }
+
     private static ReportingConfiguration LoadReportingConfiguration()
     {
         string directory = Path.Combine(
@@ -177,6 +303,7 @@ internal static class Program
             return null;
         }
 
+        File.SetAccessControl(path, CreateReportingConfigSecurity());
         Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using (StreamReader reader = new StreamReader(path, Encoding.UTF8, true))
         {
@@ -207,10 +334,23 @@ internal static class Program
 
         string endpoint;
         string token;
+        if (!values.TryGetValue("url", out endpoint) || !values.TryGetValue("token", out token))
+        {
+            throw new InvalidDataException("Backend reporting configuration must contain one url and one token.");
+        }
+
+        ReportingConfiguration configuration = CreateReportingConfiguration(endpoint, token);
+        Logger.Write("Backend reporting is configured.");
+        return configuration;
+    }
+
+    private static ReportingConfiguration CreateReportingConfiguration(string endpoint, string token)
+    {
+        endpoint = endpoint == null ? String.Empty : endpoint.Trim();
+        token = token == null ? String.Empty : token.Trim();
         Uri endpointUri;
-        if (!values.TryGetValue("url", out endpoint) ||
-            !values.TryGetValue("token", out token) ||
-            token.Length < 32 ||
+        if (token.Length < 32 ||
+            token.Any(character => character < 0x21 || character > 0x7e) ||
             !Uri.TryCreate(endpoint, UriKind.Absolute, out endpointUri) ||
             endpointUri.Scheme != Uri.UriSchemeHttps ||
             endpointUri.UserInfo.Length != 0 ||
@@ -219,11 +359,25 @@ internal static class Program
             !endpointUri.AbsolutePath.TrimEnd('/').EndsWith(ReportEndpointPath, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(
-                "Backend reporting configuration requires an HTTPS report URL and an API token of at least 32 characters.");
+                "Backend reporting requires the HTTPS report URL and an API token of at least 32 non-space characters.");
         }
 
-        Logger.Write("Backend reporting is configured.");
         return new ReportingConfiguration(endpointUri, token);
+    }
+
+    private static FileSecurity CreateReportingConfigSecurity()
+    {
+        FileSecurity security = new FileSecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            FileSystemRights.FullControl,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            FileSystemRights.FullControl,
+            AccessControlType.Allow));
+        return security;
     }
 
     private static void SendReport(ReportingConfiguration configuration, string status, string message)
