@@ -3,15 +3,18 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Microsoft.Win32;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security;
 using System.Security.AccessControl;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static class Program
@@ -24,6 +27,7 @@ internal static class Program
     private const string ToolVersion = "1.0.0";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
+    private const string SeewoRegistrySubkey = @"SOFTWARE\SeewoServiceIot";
     private static readonly Regex DomainPattern = new Regex(
         @"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$",
         RegexOptions.Compiled);
@@ -429,15 +433,21 @@ internal static class Program
     private static void SendReport(ReportingConfiguration configuration, string status, string message)
     {
         DeviceNetworkInfo device = GetDeviceNetworkInfo();
-        string json = "{"
-            + "\"ip\":" + JsonString(device.IpAddress) + ","
-            + "\"mac\":" + JsonString(device.MacAddress) + ","
-            + "\"hostname\":" + JsonString(Environment.MachineName) + ","
-            + "\"status\":" + JsonString(status) + ","
-            + "\"tool_version\":" + JsonString(ToolVersion) + ","
-            + "\"message\":" + JsonString(message)
-            + "}";
-        byte[] body = Encoding.UTF8.GetBytes(json);
+        Dictionary<string, object> report = new Dictionary<string, object>();
+        report.Add("ip", device.IpAddress);
+        report.Add("mac", device.MacAddress);
+        report.Add("hostname", Environment.MachineName);
+        report.Add("status", status);
+        report.Add("tool_version", ToolVersion);
+        report.Add("message", message);
+        report.Add("remark", device.Remark);
+        report.Add("wired", device.Wired == null ? null : device.Wired.ToPayload());
+        report.Add("wireless", device.Wireless == null ? null : device.Wireless.ToPayload());
+        JavaScriptSerializer serializer = new JavaScriptSerializer
+        {
+            MaxJsonLength = 1024 * 1024
+        };
+        byte[] body = Encoding.UTF8.GetBytes(serializer.Serialize(report));
 
         HttpWebRequest request = (HttpWebRequest)WebRequest.Create(configuration.Endpoint);
         request.Method = "POST";
@@ -489,12 +499,67 @@ internal static class Program
 
     private static DeviceNetworkInfo GetDeviceNetworkInfo()
     {
-        List<DeviceNetworkInfo> candidates = new List<DeviceNetworkInfo>();
+        NetworkAdapterInfo wired = GetNetworkAdapter(NetworkInterfaceType.Ethernet);
+        NetworkAdapterInfo wireless = GetNetworkAdapter(NetworkInterfaceType.Wireless80211);
+        NetworkAdapterInfo primary = GetPrimaryAdapter(wired, wireless);
+        if (primary == null)
+        {
+            throw new InvalidOperationException("No wired or wireless adapter has a valid IP address and MAC address.");
+        }
+
+        NetworkAddressInfo primaryAddress = primary.Addresses.FirstOrDefault(IsUsablePrimaryAddress)
+            ?? primary.Addresses.FirstOrDefault();
+        return new DeviceNetworkInfo(
+            primaryAddress.IpAddress,
+            primary.MacAddress,
+            ReadSeewoRoomRemark(),
+            wired,
+            wireless);
+    }
+
+    private static NetworkAdapterInfo GetPrimaryAdapter(
+        NetworkAdapterInfo wired, NetworkAdapterInfo wireless)
+    {
+        if (wired != null && wired.Addresses.Any(IsUsablePrimaryAddress))
+        {
+            return wired;
+        }
+        if (wireless != null && wireless.Addresses.Any(IsUsablePrimaryAddress))
+        {
+            return wireless;
+        }
+        if (wired != null && wired.Addresses.Count > 0)
+        {
+            return wired;
+        }
+        if (wireless != null && wireless.Addresses.Count > 0)
+        {
+            return wireless;
+        }
+        return null;
+    }
+
+    private static bool IsUsablePrimaryAddress(NetworkAddressInfo address)
+    {
+        IPAddress parsedAddress;
+        if (!IPAddress.TryParse(address.IpAddress, out parsedAddress) || IPAddress.IsLoopback(parsedAddress))
+        {
+            return false;
+        }
+        if (parsedAddress.AddressFamily == AddressFamily.InterNetwork)
+        {
+            byte[] bytes = parsedAddress.GetAddressBytes();
+            return !(bytes[0] == 169 && bytes[1] == 254);
+        }
+        return !parsedAddress.IsIPv6LinkLocal;
+    }
+
+    private static NetworkAdapterInfo GetNetworkAdapter(NetworkInterfaceType interfaceType)
+    {
+        List<NetworkAdapterInfo> candidates = new List<NetworkAdapterInfo>();
         foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
         {
-            if (adapter.OperationalStatus != OperationalStatus.Up ||
-                adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
-                adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+            if (adapter.NetworkInterfaceType != interfaceType)
             {
                 continue;
             }
@@ -505,88 +570,123 @@ internal static class Program
                 continue;
             }
 
-            IPInterfaceProperties properties = adapter.GetIPProperties();
-            bool hasGateway = properties.GatewayAddresses.Any(
-                gateway => gateway.Address.AddressFamily == AddressFamily.InterNetwork &&
-                           !gateway.Address.Equals(IPAddress.Any));
-            int adapterPriority = adapter.NetworkInterfaceType == NetworkInterfaceType.Ethernet
-                ? 0
-                : adapter.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? 1 : 2;
-            string macAddress = BitConverter.ToString(macBytes).Replace('-', ':');
-
-            foreach (UnicastIPAddressInformation address in properties.UnicastAddresses)
+            try
             {
-                IPAddress ipAddress = address.Address;
-                if (ipAddress.AddressFamily != AddressFamily.InterNetwork ||
-                    IPAddress.IsLoopback(ipAddress))
+                IPInterfaceProperties properties = adapter.GetIPProperties();
+                List<NetworkAddressInfo> addresses = new List<NetworkAddressInfo>();
+                foreach (UnicastIPAddressInformation address in properties.UnicastAddresses)
                 {
-                    continue;
+                    IPAddress ipAddress = address.Address;
+                    if (IPAddress.IsLoopback(ipAddress))
+                    {
+                        continue;
+                    }
+
+                    string subnetMask = ipAddress.AddressFamily == AddressFamily.InterNetwork
+                        ? address.IPv4Mask.ToString()
+                        : String.Empty;
+                    addresses.Add(new NetworkAddressInfo(ipAddress.ToString(), subnetMask));
                 }
 
-                byte[] ipBytes = ipAddress.GetAddressBytes();
-                if (ipBytes[0] == 169 && ipBytes[1] == 254)
-                {
-                    continue;
-                }
+                IPv4InterfaceProperties ipv4Properties = properties.GetIPv4Properties();
+                bool? dhcpEnabled = ipv4Properties == null
+                    ? (bool?)null
+                    : ipv4Properties.IsDhcpEnabled;
 
-                candidates.Add(new DeviceNetworkInfo(
-                    ipAddress.ToString(), macAddress, hasGateway, adapterPriority));
+                candidates.Add(new NetworkAdapterInfo(
+                    adapter.Name,
+                    adapter.Description,
+                    interfaceType.ToString(),
+                    adapter.OperationalStatus.ToString(),
+                    BitConverter.ToString(macBytes).Replace('-', ':'),
+                    addresses,
+                    properties.GatewayAddresses
+                        .Select(gateway => gateway.Address.ToString())
+                        .Where(value => value != IPAddress.Any.ToString() && value != IPAddress.IPv6Any.ToString())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
+                    properties.DnsAddresses
+                        .Select(address => address.ToString())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
+                    dhcpEnabled));
+            }
+            catch (NetworkInformationException exception)
+            {
+                Logger.Write(
+                    "WARNING: Could not collect network details for adapter {0}: {1}",
+                    adapter.Name,
+                    exception.Message);
             }
         }
 
-        DeviceNetworkInfo selected = candidates
-            .OrderByDescending(candidate => candidate.HasGateway)
-            .ThenBy(candidate => candidate.AdapterPriority)
+        return candidates
+            .OrderByDescending(candidate => String.Equals(
+                candidate.Status,
+                OperationalStatus.Up.ToString(),
+                StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(candidate => candidate.Addresses.Any(IsUsablePrimaryAddress))
+            .ThenByDescending(candidate => candidate.Gateways.Count > 0)
             .FirstOrDefault();
-        if (selected == null)
-        {
-            throw new InvalidOperationException("No active network adapter with a valid IPv4 address and MAC address was found.");
-        }
-
-        return selected;
     }
 
-    private static string JsonString(string value)
+    private static string ReadSeewoRoomRemark()
     {
-        StringBuilder escaped = new StringBuilder("\"");
-        foreach (char character in value)
+        try
         {
-            switch (character)
+            using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
+            using (RegistryKey key = machine.OpenSubKey(SeewoRegistrySubkey, false))
             {
-                case '"':
-                    escaped.Append("\\\"");
-                    break;
-                case '\\':
-                    escaped.Append("\\\\");
-                    break;
-                case '\b':
-                    escaped.Append("\\b");
-                    break;
-                case '\f':
-                    escaped.Append("\\f");
-                    break;
-                case '\n':
-                    escaped.Append("\\n");
-                    break;
-                case '\r':
-                    escaped.Append("\\r");
-                    break;
-                case '\t':
-                    escaped.Append("\\t");
-                    break;
-                default:
-                    if (character < 0x20)
-                    {
-                        escaped.Append("\\u").Append(((int)character).ToString("x4"));
-                    }
-                    else
-                    {
-                        escaped.Append(character);
-                    }
-                    break;
+                if (key == null)
+                {
+                    Logger.Write("WARNING: SeewoServiceIot registry key was not found; room remark will be blank.");
+                    return String.Empty;
+                }
+
+                string schoolInfo = key.GetValue("schoolInfo") as string;
+                if (String.IsNullOrWhiteSpace(schoolInfo))
+                {
+                    Logger.Write("WARNING: SeewoServiceIot schoolInfo is missing; room remark will be blank.");
+                    return String.Empty;
+                }
+
+                JavaScriptSerializer serializer = new JavaScriptSerializer();
+                Dictionary<string, object> values =
+                    serializer.Deserialize<Dictionary<string, object>>(schoolInfo);
+                object remark;
+                if (values == null || !values.TryGetValue("remark", out remark) || !(remark is string))
+                {
+                    Logger.Write("WARNING: SeewoServiceIot remark is missing; room remark will be blank.");
+                    return String.Empty;
+                }
+
+                string roomRemark = ((string)remark).Trim();
+                return roomRemark.Length > 255 ? roomRemark.Substring(0, 255) : roomRemark;
             }
         }
-        return escaped.Append('"').ToString();
+        catch (IOException exception)
+        {
+            Logger.Write("WARNING: Could not read SeewoServiceIot room remark: {0}", exception.Message);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            Logger.Write("WARNING: Could not read SeewoServiceIot room remark: {0}", exception.Message);
+        }
+        catch (SecurityException exception)
+        {
+            Logger.Write("WARNING: Could not read SeewoServiceIot room remark: {0}", exception.Message);
+        }
+        catch (ArgumentException exception)
+        {
+            Logger.Write("WARNING: Could not parse SeewoServiceIot room remark: {0}", exception.Message);
+        }
+        catch (InvalidOperationException exception)
+        {
+            Logger.Write("WARNING: Could not parse SeewoServiceIot room remark: {0}", exception.Message);
+        }
+
+        Logger.Write("WARNING: SeewoServiceIot room remark could not be read; continuing without it.");
+        return String.Empty;
     }
 
     private static bool IsAdministrator()
@@ -890,15 +990,92 @@ internal static class Program
     {
         public readonly string IpAddress;
         public readonly string MacAddress;
-        public readonly bool HasGateway;
-        public readonly int AdapterPriority;
+        public readonly string Remark;
+        public readonly NetworkAdapterInfo Wired;
+        public readonly NetworkAdapterInfo Wireless;
 
-        public DeviceNetworkInfo(string ipAddress, string macAddress, bool hasGateway, int adapterPriority)
+        public DeviceNetworkInfo(
+            string ipAddress,
+            string macAddress,
+            string remark,
+            NetworkAdapterInfo wired,
+            NetworkAdapterInfo wireless)
         {
             IpAddress = ipAddress;
             MacAddress = macAddress;
-            HasGateway = hasGateway;
-            AdapterPriority = adapterPriority;
+            Remark = remark;
+            Wired = wired;
+            Wireless = wireless;
+        }
+    }
+
+    private sealed class NetworkAdapterInfo
+    {
+        public readonly string Name;
+        public readonly string Description;
+        public readonly string Type;
+        public readonly string Status;
+        public readonly string MacAddress;
+        public readonly List<NetworkAddressInfo> Addresses;
+        public readonly List<string> Gateways;
+        public readonly List<string> DnsServers;
+        public readonly bool? DhcpEnabled;
+
+        public NetworkAdapterInfo(
+            string name,
+            string description,
+            string type,
+            string status,
+            string macAddress,
+            List<NetworkAddressInfo> addresses,
+            List<string> gateways,
+            List<string> dnsServers,
+            bool? dhcpEnabled)
+        {
+            Name = name;
+            Description = description;
+            Type = type;
+            Status = status;
+            MacAddress = macAddress;
+            Addresses = addresses;
+            Gateways = gateways;
+            DnsServers = dnsServers;
+            DhcpEnabled = dhcpEnabled;
+        }
+
+        public Dictionary<string, object> ToPayload()
+        {
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload.Add("name", Name);
+            payload.Add("description", Description);
+            payload.Add("type", Type);
+            payload.Add("status", Status);
+            payload.Add("mac", MacAddress);
+            payload.Add("addresses", Addresses.Select(address => address.ToPayload()).ToList());
+            payload.Add("gateways", Gateways);
+            payload.Add("dns_servers", DnsServers);
+            payload.Add("dhcp_enabled", DhcpEnabled);
+            return payload;
+        }
+    }
+
+    private sealed class NetworkAddressInfo
+    {
+        public readonly string IpAddress;
+        public readonly string SubnetMask;
+
+        public NetworkAddressInfo(string ipAddress, string subnetMask)
+        {
+            IpAddress = ipAddress;
+            SubnetMask = subnetMask;
+        }
+
+        public Dictionary<string, object> ToPayload()
+        {
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload.Add("ip", IpAddress);
+            payload.Add("subnet_mask", SubnetMask);
+            return payload;
         }
     }
 

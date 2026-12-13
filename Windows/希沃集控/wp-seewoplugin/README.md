@@ -1,6 +1,6 @@
 # 校园希沃一体机集控
 
-此 WordPress 插件接收希沃教学一体机的威胁封堵结果，并在 WordPress 后台汇总每个 MAC 地址最近一次的状态、IP、设备名和上报时间。设备以 MAC 地址作为唯一标识；重复上报会更新最近状态并累计上报次数。插件不负责在一体机上执行封堵或自动发现设备；配套的 `ThreatIntelFirewallTool` 可在封堵后自动调用此接口上报。
+此 WordPress 插件接收希沃教学一体机的威胁封堵结果，并在 WordPress 后台汇总每个 MAC 地址最近一次的状态、IP、设备名、教室备注和上报时间。设备以 MAC 地址作为唯一标识；重复上报会更新最近状态并累计上报次数。插件不负责在一体机上执行封堵或自动发现设备；配套的 `ThreatIntelFirewallTool` 可在封堵后自动调用此接口上报。
 
 ## 安装和配置
 
@@ -25,14 +25,41 @@
   "hostname": "CLASSROOM-PC-01",
   "status": "completed",
   "tool_version": "1.0.0",
-  "message": "Threat blocking completed"
+  "message": "Threat blocking completed",
+  "remark": "教学楼101",
+  "wired": {
+    "name": "以太网",
+    "description": "Intel Ethernet Adapter",
+    "type": "Ethernet",
+    "status": "Up",
+    "mac": "00:11:22:33:44:55",
+    "addresses": [
+      { "ip": "192.168.1.25", "subnet_mask": "255.255.255.0" }
+    ],
+    "gateways": ["192.168.1.1"],
+    "dns_servers": ["192.168.1.1"],
+    "dhcp_enabled": false
+  },
+  "wireless": {
+    "name": "Wi-Fi",
+    "description": "Wireless Adapter",
+    "type": "Wireless80211",
+    "status": "Disconnected",
+    "mac": "00:11:22:33:44:66",
+    "addresses": [],
+    "gateways": [],
+    "dns_servers": [],
+    "dhcp_enabled": true
+  }
 }
 ```
 
-`ip`、`mac` 和 `status` 为必填项。`ip` 必须是有效 IPv4 或 IPv6 地址；`mac` 支持冒号或连字符分隔；`status` 仅接受 `completed` 或 `failed`。`hostname`、`tool_version` 和 `message` 可选。成功时返回 HTTP 200 和 `accepted: true`；参数错误返回 HTTP 400，令牌错误返回 HTTP 401。
+`ip`、`mac` 和 `status` 为必填项。`ip` 必须是有效 IPv4 或 IPv6 地址；`mac` 支持冒号或连字符分隔；`status` 仅接受 `completed` 或 `failed`。`hostname`、`tool_version`、`message`、`remark`、`wired` 和 `wireless` 可选。网络对象包含网卡名称/描述/类型/状态、MAC、IP 和掩码列表、网关、DNS 及 DHCP 状态。成功时返回 HTTP 200 和 `accepted: true`；参数错误返回 HTTP 400，令牌错误返回 HTTP 401。
+
+配套 Windows 工具从希沃管家注册表的 `HKLM\SOFTWARE\SeewoServiceIot`（32 位注册表视图）读取 `schoolInfo` JSON 中的 `remark` 作为教室备注。注册表值不可用时备注留空，但不影响设备上报。工具会分别上报有线和无线网卡；顶部 IP/MAC 优先采用有线网卡地址，无线网卡信息仍会保留以便查看。
 
 ## 后台数据
 
-在 **设置 → 希沃设备上报** 查看每台设备的最近一次上报。记录按 MAC 地址合并，成功/失败状态会随新报告更新。页面统计基于实际上报的唯一 MAC 数量，不预设设备总数，也不推算未上报数量。列表支持按 IP 或 MAC 升降序排序，每页显示 50 条，并可删除单条设备记录；设备再次上报后会重新出现在列表中。数据库表为当前 WordPress 前缀加 `seewo_threat_reports`。
+在 **设置 → 希沃设备上报** 查看每台设备的最近一次上报。记录按 MAC 地址合并，成功/失败状态会随新报告更新。列表显示教室备注；有线和无线网卡列可展开查看 IP/掩码、网关、DNS、DHCP 和网卡状态。页面统计基于实际上报的唯一 MAC 数量，不预设设备总数，也不推算未上报数量。列表支持按 IP 或 MAC 升降序排序，每页显示 50 条，并可删除单条设备记录；设备再次上报后会重新出现在列表中。数据库表为当前 WordPress 前缀加 `seewo_threat_reports`。
 
 卸载插件不会自动删除上报数据或 API 令牌，避免误删运行记录。请在 WordPress 数据库备份和保留策略中纳入该数据表。

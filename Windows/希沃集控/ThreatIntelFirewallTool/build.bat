@@ -16,7 +16,7 @@ if not "%~1"=="" set "OUTPUT=%~dp0bin\%~1"
 "%CSC%" /nologo /target:winexe /platform:anycpu ^
   /out:"%OUTPUT%" ^
   /win32manifest:"%~dp0app.manifest" ^
-  /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll ^
+  /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll ^
   /resource:"%~dp0firewall-ips.txt",ThreatIntelFirewallTool.firewall-ips.txt ^
   /resource:"%~dp0hosts-domains.txt",ThreatIntelFirewallTool.hosts-domains.txt ^
   /resource:"%~dp0hosts-remove.txt",ThreatIntelFirewallTool.hosts-remove.txt ^

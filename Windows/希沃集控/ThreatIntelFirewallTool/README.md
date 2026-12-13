@@ -40,4 +40,4 @@ StudyNoteThreatIntel-50char.exe --quiet --token=<32位API令牌>
 
 此方案不会把令牌写入 EXE，但令牌会出现在集控参数中，可能被能查看部署配置的管理员读取。HTTP 不加密请求内容，令牌和设备信息可能被网络中的其他人截获；仅在可信内网使用，条件允许时仍应启用 HTTPS。若令牌曾以 48 位格式生成，请先点击后台按钮轮换为新的 32 位令牌。工具仍支持手动的 `--report-url <url> --report-token <token>` 参数及预先配置 `reporting.ini` 的方式。
 
-封堵成功后，工具自动提交设备 IPv4、MAC、计算机名、工具版本和 `completed` 状态；封堵异常时会尝试提交 `failed` 状态。上报成功后 WordPress 才会确认接收；成功封堵但上报失败时工具以退出码 `3` 结束并记录错误。上报错误和响应信息写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\install.log`，不会记录令牌。
+封堵成功后，工具自动提交设备 IP、MAC、计算机名、工具版本和 `completed` 状态；封堵异常时会尝试提交 `failed` 状态。工具从希沃管家 32 位注册表视图 `HKLM\SOFTWARE\SeewoServiceIot` 的 `schoolInfo` JSON 读取 `remark` 作为教室备注；注册表信息缺失时备注留空，不影响上报。工具也会分别上报有线和无线网卡的名称、类型、状态、MAC、IP/掩码、网关、DNS 和 DHCP 状态。顶层 IP/MAC 优先采用有线网卡地址，无线网卡即使未连接仍会尽可能包含其网卡信息。上报成功后 WordPress 才会确认接收；成功封堵但上报失败时工具以退出码 `3` 结束并记录错误。上报错误和响应信息写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\install.log`，不会记录令牌。
