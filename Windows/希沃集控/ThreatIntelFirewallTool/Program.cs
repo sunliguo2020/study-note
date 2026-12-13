@@ -24,7 +24,7 @@ internal static class Program
     private const string BeginMarker = "# BEGIN StudyNote Threat Intel";
     private const string EndMarker = "# END StudyNote Threat Intel";
     private const int AddressesPerRule = 100;
-    private const string ToolVersion = "1.0.0";
+    private const string ToolVersion = "2.0.0";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
     private const string SeewoRegistrySubkey = @"SOFTWARE\SeewoServiceIot";

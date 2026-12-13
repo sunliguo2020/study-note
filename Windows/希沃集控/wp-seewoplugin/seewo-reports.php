@@ -2,7 +2,7 @@
 /**
  * Plugin Name: 校园希沃一体机集控
  * Description: Collects threat-blocking completion reports from Seewo classroom devices.
- * Version: 1.0.0
+ * Version: 1.1.0
  * Requires at least: 5.8
  * Requires PHP: 7.4
  * Text Domain: study-note-seewo-reports
@@ -16,7 +16,7 @@ final class StudyNote_Seewo_Threat_Reports
 {
     const OPTION_TOKEN = 'sn_seewo_reports_api_token';
     const OPTION_SCHEMA_VERSION = 'sn_seewo_reports_schema_version';
-    const SCHEMA_VERSION = '2';
+    const SCHEMA_VERSION = '3';
     const REST_NAMESPACE = 'study-note-seewo/v1';
 
     public static function init()
@@ -56,6 +56,7 @@ final class StudyNote_Seewo_Threat_Reports
             remark varchar(255) NOT NULL DEFAULT '',
             wired_network text NOT NULL,
             wireless_network text NOT NULL,
+            last_report_payload longtext NOT NULL,
             hostname varchar(255) NOT NULL DEFAULT '',
             status varchar(16) NOT NULL,
             message text NOT NULL,
@@ -108,6 +109,15 @@ final class StudyNote_Seewo_Threat_Reports
         $data = $request->get_json_params();
         if (!is_array($data)) {
             return new WP_Error('seewo_report_invalid_json', 'A JSON object is required.', array('status' => 400));
+        }
+
+        $raw_payload = $request->get_body();
+        if (!is_string($raw_payload) || strlen($raw_payload) > 65536) {
+            return new WP_Error(
+                'seewo_report_payload_too_large',
+                'The report body must not exceed 65536 bytes.',
+                array('status' => 413)
+            );
         }
 
         foreach (array('ip', 'mac', 'status', 'hostname', 'tool_version', 'message', 'remark') as $field) {
@@ -172,13 +182,14 @@ final class StudyNote_Seewo_Threat_Reports
         $result = $wpdb->query(
             $wpdb->prepare(
                 "INSERT INTO {$table_name}
-                    (mac, ip, remark, wired_network, wireless_network, hostname, status, message, tool_version, last_reported_at, report_count)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)
+                    (mac, ip, remark, wired_network, wireless_network, last_report_payload, hostname, status, message, tool_version, last_reported_at, report_count)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)
                 ON DUPLICATE KEY UPDATE
                     ip = VALUES(ip),
                     remark = VALUES(remark),
                     wired_network = VALUES(wired_network),
                     wireless_network = VALUES(wireless_network),
+                    last_report_payload = VALUES(last_report_payload),
                     hostname = VALUES(hostname),
                     status = VALUES(status),
                     message = VALUES(message),
@@ -190,6 +201,7 @@ final class StudyNote_Seewo_Threat_Reports
                 $remark,
                 $wired_network,
                 $wireless_network,
+                $raw_payload,
                 $hostname,
                 $status,
                 $message,
@@ -543,6 +555,17 @@ final class StudyNote_Seewo_Threat_Reports
         echo '</ul></details>';
     }
 
+    private static function render_raw_payload($raw_payload)
+    {
+        if (!is_string($raw_payload) || $raw_payload === '') {
+            echo '<span>无原始数据</span>';
+            return;
+        }
+
+        echo '<details><summary>查看原始 JSON</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:30em;overflow:auto;">' .
+            esc_html($raw_payload) . '</pre></details>';
+    }
+
     private static function format_network_values($adapter, $key)
     {
         if (!isset($adapter[$key]) || !is_array($adapter[$key])) {
@@ -606,7 +629,7 @@ final class StudyNote_Seewo_Threat_Reports
             : ($orderby === 'last_reported_at' ? 'last_reported_at' : 'mac');
         $reports = $wpdb->get_results(
             $wpdb->prepare(
-                "SELECT mac, ip, remark, wired_network, wireless_network, hostname, status, message, tool_version, last_reported_at, report_count
+                "SELECT mac, ip, remark, wired_network, wireless_network, last_report_payload, hostname, status, message, tool_version, last_reported_at, report_count
                 FROM {$table_name}
                 ORDER BY {$order_expression} " . strtoupper($order) . ", mac ASC
                 LIMIT %d OFFSET %d",
@@ -758,12 +781,13 @@ final class StudyNote_Seewo_Threat_Reports
                         <th>工具版本</th>
                         <th>上报次数</th>
                         <th>说明</th>
+                        <th>原始上报</th>
                         <th>操作</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php if (empty($reports)) : ?>
-                        <tr><td colspan="12">暂无设备上报。</td></tr>
+                        <tr><td colspan="13">暂无设备上报。</td></tr>
                     <?php else : ?>
                         <?php foreach ($reports as $report) : ?>
                             <tr>
@@ -778,6 +802,7 @@ final class StudyNote_Seewo_Threat_Reports
                                 <td><?php echo esc_html($report['tool_version']); ?></td>
                                 <td><?php echo esc_html((string) $report['report_count']); ?></td>
                                 <td><?php echo esc_html($report['message']); ?></td>
+                                <td><?php self::render_raw_payload($report['last_report_payload']); ?></td>
                                 <td>
                                     <form
                                         method="post"
