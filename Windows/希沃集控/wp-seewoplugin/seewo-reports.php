@@ -22,6 +22,7 @@ final class StudyNote_Seewo_Threat_Reports
         add_action('rest_api_init', array(__CLASS__, 'register_routes'));
         add_action('admin_menu', array(__CLASS__, 'register_admin_page'));
         add_action('admin_post_sn_seewo_generate_token', array(__CLASS__, 'generate_token'));
+        add_action('admin_post_sn_seewo_delete_report', array(__CLASS__, 'delete_report'));
     }
 
     public static function activate()
@@ -209,6 +210,77 @@ final class StudyNote_Seewo_Threat_Reports
         );
     }
 
+    public static function delete_report()
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die('You are not allowed to delete Seewo reports.');
+        }
+
+        if (!isset($_POST['mac']) || !is_string($_POST['mac'])) {
+            wp_die('A valid device MAC address is required.');
+        }
+
+        $mac = strtoupper(trim(sanitize_text_field(wp_unslash($_POST['mac']))));
+        $mac = str_replace('-', ':', $mac);
+        if (!preg_match('/^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/', $mac)) {
+            wp_die('A valid device MAC address is required.');
+        }
+        check_admin_referer('sn_seewo_delete_report_' . $mac);
+
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'seewo_threat_reports';
+        $deleted = $wpdb->delete($table_name, array('mac' => $mac), array('%s'));
+        if ($deleted === false) {
+            wp_die('Unable to delete the device report.');
+        }
+
+        $page = isset($_POST['paged']) && is_scalar($_POST['paged']) ? max(1, absint($_POST['paged'])) : 1;
+        $requested_orderby = isset($_POST['orderby']) && is_string($_POST['orderby'])
+            ? sanitize_key(wp_unslash($_POST['orderby']))
+            : '';
+        $orderby = in_array($requested_orderby, array('ip', 'mac'), true) ? $requested_orderby : 'mac';
+        $requested_order = isset($_POST['order']) && is_string($_POST['order'])
+            ? sanitize_key(wp_unslash($_POST['order']))
+            : '';
+        $order = $requested_order === 'desc' ? 'desc' : 'asc';
+        wp_safe_redirect(
+            add_query_arg(
+                array(
+                    'page' => 'sn-seewo-reports',
+                    'paged' => $page,
+                    'orderby' => $orderby,
+                    'order' => $order,
+                    'report_deleted' => $deleted > 0 ? '1' : '0',
+                ),
+                admin_url('options-general.php')
+            )
+        );
+        exit;
+    }
+
+    private static function render_sort_heading($column, $label, $current_orderby, $current_order)
+    {
+        $is_current = $current_orderby === $column;
+        $next_order = $is_current && $current_order === 'asc' ? 'desc' : 'asc';
+        $indicator = $is_current ? ($current_order === 'asc' ? ' ↑' : ' ↓') : '';
+        $aria_sort = $is_current
+            ? ' aria-sort="' . ($current_order === 'asc' ? 'ascending' : 'descending') . '"'
+            : '';
+        $url = add_query_arg(
+            array(
+                'page' => 'sn-seewo-reports',
+                'orderby' => $column,
+                'order' => $next_order,
+                'paged' => 1,
+            ),
+            admin_url('options-general.php')
+        );
+
+        echo '<th scope="col"' . $aria_sort . '><a href="' . esc_url($url) . '">' .
+            esc_html($label . $indicator) . '</a></th>';
+    }
+
     public static function render_admin_page()
     {
         if (!current_user_can('manage_options')) {
@@ -229,11 +301,39 @@ final class StudyNote_Seewo_Threat_Reports
         $summary_error = !is_array($summary)
             ? ($wpdb->last_error !== '' ? $wpdb->last_error : 'Unable to load report counts.')
             : '';
+        $requested_orderby = isset($_GET['orderby']) && is_string($_GET['orderby'])
+            ? sanitize_key(wp_unslash($_GET['orderby']))
+            : '';
+        $orderby = $requested_orderby !== '' ? $requested_orderby : 'mac';
+        if (!in_array($orderby, array('ip', 'mac'), true)) {
+            $orderby = 'mac';
+        }
+        $requested_order = isset($_GET['order']) && is_string($_GET['order'])
+            ? sanitize_key(wp_unslash($_GET['order']))
+            : '';
+        $order = $requested_order === 'desc'
+            ? 'desc'
+            : 'asc';
+        $per_page = 50;
+        $current_page = isset($_GET['paged']) && is_scalar($_GET['paged'])
+            ? max(1, absint($_GET['paged']))
+            : 1;
+        $total = is_array($summary) ? (int) $summary['total'] : 0;
+        $completed = is_array($summary) ? (int) $summary['completed'] : 0;
+        $failed = is_array($summary) ? (int) $summary['failed'] : 0;
+        $total_pages = max(1, (int) ceil($total / $per_page));
+        $current_page = min($current_page, $total_pages);
+        $offset = ($current_page - 1) * $per_page;
+        $order_expression = $orderby === 'ip' ? 'INET6_ATON(ip)' : 'mac';
         $reports = $wpdb->get_results(
-            "SELECT mac, ip, hostname, status, message, tool_version, last_reported_at, report_count
-            FROM {$table_name}
-            ORDER BY last_reported_at DESC
-            LIMIT 500",
+            $wpdb->prepare(
+                "SELECT mac, ip, hostname, status, message, tool_version, last_reported_at, report_count
+                FROM {$table_name}
+                ORDER BY {$order_expression} " . strtoupper($order) . ", mac ASC
+                LIMIT %d OFFSET %d",
+                $per_page,
+                $offset
+            ),
             ARRAY_A
         );
         $list_error = '';
@@ -243,17 +343,37 @@ final class StudyNote_Seewo_Threat_Reports
         }
 
         $database_error = implode(' ', array_filter(array($summary_error, $list_error)));
-        $total = is_array($summary) ? (int) $summary['total'] : 0;
-        $completed = is_array($summary) ? (int) $summary['completed'] : 0;
-        $failed = is_array($summary) ? (int) $summary['failed'] : 0;
-        $token_generated = isset($_GET['token_generated']) &&
+        $token_generated = isset($_GET['token_generated']) && is_string($_GET['token_generated']) &&
             sanitize_text_field(wp_unslash($_GET['token_generated'])) === '1';
+        $report_deleted = isset($_GET['report_deleted']) && is_string($_GET['report_deleted']) &&
+            sanitize_text_field(wp_unslash($_GET['report_deleted'])) === '1';
+        $report_missing = isset($_GET['report_deleted']) && is_string($_GET['report_deleted']) &&
+            sanitize_text_field(wp_unslash($_GET['report_deleted'])) === '0';
+        $pagination_base = remove_query_arg(array('paged', 'token_generated', 'report_deleted'));
+        $pagination = $total_pages > 1
+            ? paginate_links(
+                array(
+                    'base' => add_query_arg('paged', '%#%', $pagination_base),
+                    'format' => '',
+                    'current' => $current_page,
+                    'total' => $total_pages,
+                    'type' => 'list',
+                    'prev_text' => '上一页',
+                    'next_text' => '下一页',
+                )
+            )
+            : '';
 
         ?>
         <div class="wrap">
             <h1>希沃设备威胁封堵上报</h1>
             <?php if ($token_generated) : ?>
                 <div class="notice notice-success is-dismissible"><p>已随机生成并保存新的 32 位令牌，旧令牌已失效。</p></div>
+            <?php endif; ?>
+            <?php if ($report_deleted) : ?>
+                <div class="notice notice-success is-dismissible"><p>设备上报记录已删除。</p></div>
+            <?php elseif ($report_missing) : ?>
+                <div class="notice notice-warning is-dismissible"><p>该设备记录已不存在。</p></div>
             <?php endif; ?>
             <?php if ($database_error !== '') : ?>
                 <div class="notice notice-error"><p>无法读取设备上报数据：<?php echo esc_html($database_error); ?></p></div>
@@ -263,6 +383,7 @@ final class StudyNote_Seewo_Threat_Reports
                 封堵完成：<?php echo esc_html((string) $completed); ?>；
                 失败：<?php echo esc_html((string) $failed); ?>
             </p>
+            <p>共 <?php echo esc_html((string) $total); ?> 条设备记录，每页 <?php echo esc_html((string) $per_page); ?> 条。</p>
 
             <h2>设备上报配置</h2>
             <p>请仅将令牌配置到受信任的设备端并优先通过 HTTPS 上报。HTTP 会明文传输令牌和设备信息，仅建议在可信内网临时使用。保存新令牌后，旧令牌立即失效。</p>
@@ -341,22 +462,26 @@ final class StudyNote_Seewo_Threat_Reports
             </script>
 
             <h2>设备最近上报</h2>
+            <?php if ($pagination) : ?>
+                <div class="tablenav"><div class="tablenav-pages"><?php echo $pagination; ?></div></div>
+            <?php endif; ?>
             <table class="widefat striped">
                 <thead>
                     <tr>
                         <th>设备名</th>
-                        <th>IP</th>
-                        <th>MAC</th>
+                        <?php self::render_sort_heading('ip', 'IP', $orderby, $order); ?>
+                        <?php self::render_sort_heading('mac', 'MAC', $orderby, $order); ?>
                         <th>封堵状态</th>
                         <th>上报时间（UTC）</th>
                         <th>工具版本</th>
                         <th>上报次数</th>
                         <th>说明</th>
+                        <th>操作</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php if (empty($reports)) : ?>
-                        <tr><td colspan="8">暂无设备上报。</td></tr>
+                        <tr><td colspan="9">暂无设备上报。</td></tr>
                     <?php else : ?>
                         <?php foreach ($reports as $report) : ?>
                             <tr>
@@ -368,11 +493,29 @@ final class StudyNote_Seewo_Threat_Reports
                                 <td><?php echo esc_html($report['tool_version']); ?></td>
                                 <td><?php echo esc_html((string) $report['report_count']); ?></td>
                                 <td><?php echo esc_html($report['message']); ?></td>
+                                <td>
+                                    <form
+                                        method="post"
+                                        action="<?php echo esc_url(admin_url('admin-post.php')); ?>"
+                                        onsubmit="return confirm('确定删除这条设备记录？');"
+                                    >
+                                        <input type="hidden" name="action" value="sn_seewo_delete_report" />
+                                        <input type="hidden" name="mac" value="<?php echo esc_attr($report['mac']); ?>" />
+                                        <input type="hidden" name="paged" value="<?php echo esc_attr((string) $current_page); ?>" />
+                                        <input type="hidden" name="orderby" value="<?php echo esc_attr($orderby); ?>" />
+                                        <input type="hidden" name="order" value="<?php echo esc_attr($order); ?>" />
+                                        <?php wp_nonce_field('sn_seewo_delete_report_' . $report['mac']); ?>
+                                        <button type="submit" class="button button-small button-link-delete">删除</button>
+                                    </form>
+                                </td>
                             </tr>
                         <?php endforeach; ?>
                     <?php endif; ?>
                 </tbody>
             </table>
+            <?php if ($pagination) : ?>
+                <div class="tablenav"><div class="tablenav-pages"><?php echo $pagination; ?></div></div>
+            <?php endif; ?>
         </div>
         <?php
     }
