@@ -15,14 +15,13 @@ if (!defined('ABSPATH')) {
 final class StudyNote_Seewo_Threat_Reports
 {
     const OPTION_TOKEN = 'sn_seewo_reports_api_token';
-    const EXPECTED_DEVICES = 154;
     const REST_NAMESPACE = 'study-note-seewo/v1';
 
     public static function init()
     {
         add_action('rest_api_init', array(__CLASS__, 'register_routes'));
         add_action('admin_menu', array(__CLASS__, 'register_admin_page'));
-        add_action('admin_init', array(__CLASS__, 'register_settings'));
+        add_action('admin_post_sn_seewo_generate_token', array(__CLASS__, 'generate_token'));
     }
 
     public static function activate()
@@ -174,33 +173,29 @@ final class StudyNote_Seewo_Threat_Reports
         );
     }
 
-    public static function register_settings()
+    public static function generate_token()
     {
-        register_setting(
-            'sn_seewo_reports_settings',
-            self::OPTION_TOKEN,
-            array(
-                'type' => 'string',
-                'sanitize_callback' => array(__CLASS__, 'sanitize_api_token'),
-                'default' => '',
-            )
-        );
-    }
-
-    public static function sanitize_api_token($value)
-    {
-        $token = trim(sanitize_text_field((string) $value));
-        if (strlen($token) < 32) {
-            add_settings_error(
-                self::OPTION_TOKEN,
-                'seewo_token_too_short',
-                'API 令牌至少需要 32 个字符；原令牌未更改。',
-                'error'
-            );
-            return (string) get_option(self::OPTION_TOKEN, '');
+        if (!current_user_can('manage_options')) {
+            wp_die('You are not allowed to manage the Seewo report token.');
         }
 
-        return $token;
+        check_admin_referer('sn_seewo_generate_token');
+        $token = wp_generate_password(48, false, false);
+        update_option(self::OPTION_TOKEN, $token, false);
+        if (!hash_equals($token, (string) get_option(self::OPTION_TOKEN, ''))) {
+            wp_die('Unable to save the new Seewo report token.');
+        }
+
+        wp_safe_redirect(
+            add_query_arg(
+                array(
+                    'page' => 'sn-seewo-reports',
+                    'token_generated' => '1',
+                ),
+                admin_url('options-general.php')
+            )
+        );
+        exit;
     }
 
     public static function register_admin_page()
@@ -223,6 +218,17 @@ final class StudyNote_Seewo_Threat_Reports
         global $wpdb;
 
         $table_name = $wpdb->prefix . 'seewo_threat_reports';
+        $summary = $wpdb->get_row(
+            "SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS completed,
+                COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed
+            FROM {$table_name}",
+            ARRAY_A
+        );
+        $summary_error = !is_array($summary)
+            ? ($wpdb->last_error !== '' ? $wpdb->last_error : 'Unable to load report counts.')
+            : '';
         $reports = $wpdb->get_results(
             "SELECT mac, ip, hostname, status, message, tool_version, last_reported_at, report_count
             FROM {$table_name}
@@ -230,53 +236,109 @@ final class StudyNote_Seewo_Threat_Reports
             LIMIT 500",
             ARRAY_A
         );
-        $database_error = '';
+        $list_error = '';
         if (!is_array($reports)) {
-            $database_error = $wpdb->last_error !== '' ? $wpdb->last_error : 'Unknown database error.';
+            $list_error = $wpdb->last_error !== '' ? $wpdb->last_error : 'Unable to load device reports.';
             $reports = array();
         }
 
-        $total = count($reports);
-        $completed = 0;
-        $failed = 0;
-
-        foreach ($reports as $report) {
-            if ($report['status'] === 'completed') {
-                $completed++;
-            } elseif ($report['status'] === 'failed') {
-                $failed++;
-            }
-        }
+        $database_error = implode(' ', array_filter(array($summary_error, $list_error)));
+        $total = is_array($summary) ? (int) $summary['total'] : 0;
+        $completed = is_array($summary) ? (int) $summary['completed'] : 0;
+        $failed = is_array($summary) ? (int) $summary['failed'] : 0;
+        $token_generated = isset($_GET['token_generated']) &&
+            sanitize_text_field(wp_unslash($_GET['token_generated'])) === '1';
 
         ?>
         <div class="wrap">
             <h1>希沃设备威胁封堵上报</h1>
+            <?php if ($token_generated) : ?>
+                <div class="notice notice-success is-dismissible"><p>已随机生成并保存新令牌，旧令牌已失效。</p></div>
+            <?php endif; ?>
             <?php if ($database_error !== '') : ?>
                 <div class="notice notice-error"><p>无法读取设备上报数据：<?php echo esc_html($database_error); ?></p></div>
             <?php endif; ?>
             <p>
-                设备数：<?php echo esc_html((string) self::EXPECTED_DEVICES); ?>；
-                已上报：<?php echo esc_html((string) $total); ?>；
+                已上报设备（按 MAC 去重）：<?php echo esc_html((string) $total); ?>；
                 封堵完成：<?php echo esc_html((string) $completed); ?>；
-                失败：<?php echo esc_html((string) $failed); ?>；
-                未上报（按 <?php echo esc_html((string) self::EXPECTED_DEVICES); ?> 台计算）：<?php echo esc_html((string) max(0, self::EXPECTED_DEVICES - $total)); ?>
+                失败：<?php echo esc_html((string) $failed); ?>
             </p>
 
-            <h2>API 令牌</h2>
-            <p>请仅将此令牌配置到受信任的设备端并优先通过 HTTPS 上报。HTTP 会明文传输令牌和设备信息，仅建议在可信内网临时使用。保存新令牌后，旧令牌立即失效。</p>
-            <form method="post" action="options.php">
-                <?php settings_fields('sn_seewo_reports_settings'); ?>
-                <input
-                    type="text"
-                    class="regular-text"
-                    name="<?php echo esc_attr(self::OPTION_TOKEN); ?>"
-                    value="<?php echo esc_attr((string) get_option(self::OPTION_TOKEN, '')); ?>"
-                    autocomplete="new-password"
-                    spellcheck="false"
-                    required
-                />
-                <?php submit_button('保存令牌'); ?>
+            <h2>设备上报配置</h2>
+            <p>请仅将令牌配置到受信任的设备端并优先通过 HTTPS 上报。HTTP 会明文传输令牌和设备信息，仅建议在可信内网临时使用。保存新令牌后，旧令牌立即失效。</p>
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>">
+                <input type="hidden" name="action" value="sn_seewo_generate_token" />
+                <?php wp_nonce_field('sn_seewo_generate_token'); ?>
+                <p>
+                    <label for="sn-seewo-report-url">上报接口地址</label><br />
+                    <input
+                        type="text"
+                        id="sn-seewo-report-url"
+                        class="regular-text code"
+                        value="<?php echo esc_attr(rest_url(self::REST_NAMESPACE . '/report')); ?>"
+                        readonly
+                    />
+                    <button type="button" class="button sn-seewo-copy" data-copy-target="sn-seewo-report-url">复制地址</button>
+                </p>
+                <p>
+                    <label for="sn-seewo-report-token">当前 API 令牌</label><br />
+                    <input
+                        type="text"
+                        id="sn-seewo-report-token"
+                        class="regular-text code"
+                        value="<?php echo esc_attr((string) get_option(self::OPTION_TOKEN, '')); ?>"
+                        autocomplete="new-password"
+                        spellcheck="false"
+                        readonly
+                    />
+                    <button type="button" class="button sn-seewo-copy" data-copy-target="sn-seewo-report-token">复制令牌</button>
+                </p>
+                <p id="sn-seewo-copy-feedback" aria-live="polite"></p>
+                <?php submit_button('随机生成并保存新令牌', 'primary', 'submit', false); ?>
             </form>
+
+            <script>
+            (function () {
+                var buttons = document.querySelectorAll('.sn-seewo-copy');
+                var feedback = document.getElementById('sn-seewo-copy-feedback');
+
+                function fallbackCopy(input) {
+                    input.focus();
+                    input.select();
+                    try {
+                        if (document.execCommand('copy')) {
+                            feedback.textContent = '已复制。';
+                            return;
+                        }
+                    } catch (error) {
+                    }
+                    feedback.textContent = '复制失败，请选中内容后按 Ctrl+C。';
+                }
+
+                for (var index = 0; index < buttons.length; index++) {
+                    buttons[index].addEventListener('click', function () {
+                        var input = document.getElementById(this.getAttribute('data-copy-target'));
+                        if (!input) {
+                            feedback.textContent = '找不到要复制的内容。';
+                            return;
+                        }
+
+                        if (navigator.clipboard && window.isSecureContext) {
+                            try {
+                                navigator.clipboard.writeText(input.value).then(
+                                    function () { feedback.textContent = '已复制。'; },
+                                    function () { fallbackCopy(input); }
+                                );
+                            } catch (error) {
+                                fallbackCopy(input);
+                            }
+                        } else {
+                            fallbackCopy(input);
+                        }
+                    });
+                }
+            })();
+            </script>
 
             <h2>设备最近上报</h2>
             <table class="widefat striped">
