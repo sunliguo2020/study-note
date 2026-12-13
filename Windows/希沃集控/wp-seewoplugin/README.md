@@ -1,0 +1,38 @@
+# 校园希沃一体机集控
+
+此 WordPress 插件接收希沃教学一体机的威胁封堵结果，并在 WordPress 后台汇总每个 MAC 地址最近一次的状态、IP、设备名和上报时间。设备以 MAC 地址作为唯一标识；重复上报会更新最近状态并累计上报次数。插件不负责在一体机上执行封堵或自动发现设备。
+
+## 安装和配置
+
+1. 将 `wp-seewoplugin` 目录上传到 WordPress 的 `wp-content/plugins` 目录。
+2. 在 WordPress 后台启用 **校园希沃一体机集控**。
+3. 打开 **设置 → 希沃设备上报**，复制自动生成的 API 令牌。可在此页面保存新令牌以立即吊销旧令牌。
+4. 确保 WordPress 使用 HTTPS，并将 REST API 地址和令牌安全地配置到设备端上报程序。
+
+## 设备上报 API
+
+- 方法：`POST`
+- 地址：`https://<WordPress 域名>/wp-json/study-note-seewo/v1/report`
+- 请求头：`Authorization: Bearer <API 令牌>`
+- 内容类型：`application/json`
+
+请求示例：
+
+```json
+{
+  "ip": "192.168.1.25",
+  "mac": "00:11:22:33:44:55",
+  "hostname": "CLASSROOM-PC-01",
+  "status": "completed",
+  "tool_version": "1.0.0",
+  "message": "Threat blocking completed"
+}
+```
+
+`ip`、`mac` 和 `status` 为必填项。`ip` 必须是有效 IPv4 或 IPv6 地址；`mac` 支持冒号或连字符分隔；`status` 仅接受 `completed` 或 `failed`。`hostname`、`tool_version` 和 `message` 可选。成功时返回 HTTP 200 和 `accepted: true`；参数错误返回 HTTP 400，令牌错误返回 HTTP 401。
+
+## 后台数据
+
+在 **设置 → 希沃设备上报** 查看每台设备的最近一次上报。记录按 MAC 地址合并，成功/失败状态会随新报告更新。设备列表最多显示最近 500 台；页面统计按学校现有的 154 台设备计算未上报数量。数据库表为当前 WordPress 前缀加 `seewo_threat_reports`。
+
+卸载插件不会自动删除上报数据或 API 令牌，避免误删运行记录。请在 WordPress 数据库备份和保留策略中纳入该数据表。
