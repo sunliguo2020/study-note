@@ -1,13 +1,13 @@
 # 校园希沃一体机集控
 
-此 WordPress 插件接收希沃教学一体机的威胁封堵结果，并在 WordPress 后台汇总每个 MAC 地址最近一次的状态、IP、设备名和上报时间。设备以 MAC 地址作为唯一标识；重复上报会更新最近状态并累计上报次数。插件不负责在一体机上执行封堵或自动发现设备。
+此 WordPress 插件接收希沃教学一体机的威胁封堵结果，并在 WordPress 后台汇总每个 MAC 地址最近一次的状态、IP、设备名和上报时间。设备以 MAC 地址作为唯一标识；重复上报会更新最近状态并累计上报次数。插件不负责在一体机上执行封堵或自动发现设备；配套的 `ThreatIntelFirewallTool` 可在封堵后自动调用此接口上报。
 
 ## 安装和配置
 
 1. 将 `wp-seewoplugin` 目录上传到 WordPress 的 `wp-content/plugins` 目录。
 2. 在 WordPress 后台启用 **校园希沃一体机集控**。
 3. 打开 **设置 → 希沃设备上报**，复制自动生成的 API 令牌。可在此页面保存新令牌以立即吊销旧令牌。
-4. 确保 WordPress 使用 HTTPS，并将 REST API 地址和令牌安全地配置到设备端上报程序。
+4. 确保 WordPress 使用 HTTPS，并按照 [Windows 工具说明](../ThreatIntelFirewallTool/README.md#上报到-wordpress-后台) 将 REST API 地址和令牌配置到设备。
 
 ## 设备上报 API
 

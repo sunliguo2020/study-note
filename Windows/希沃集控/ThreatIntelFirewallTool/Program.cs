@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -19,6 +20,8 @@ internal static class Program
     private const string BeginMarker = "# BEGIN StudyNote Threat Intel";
     private const string EndMarker = "# END StudyNote Threat Intel";
     private const int AddressesPerRule = 100;
+    private const string ToolVersion = "1.0.0";
+    private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private static readonly Regex DomainPattern = new Regex(
         @"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$",
         RegexOptions.Compiled);
@@ -34,9 +37,12 @@ internal static class Program
             return 2;
         }
 
+        ReportingConfiguration reportingConfiguration = null;
+        bool configurationCompleted = false;
         try
         {
             Logger.Initialize();
+            reportingConfiguration = LoadReportingConfiguration();
             if (!IsAdministrator())
             {
                 throw new InvalidOperationException("Administrator privileges are required.");
@@ -91,7 +97,26 @@ internal static class Program
                 preparedHosts.CleanUpTemporaryFile();
             }
 
+            configurationCompleted = true;
             Logger.Write("Configuration completed successfully.");
+            if (reportingConfiguration != null)
+            {
+                try
+                {
+                    SendReport(reportingConfiguration, "completed", "Threat blocking completed successfully.");
+                }
+                catch (Exception reportException)
+                {
+                    Logger.Write("ERROR: Threat blocking completed, but the backend report failed: {0}", reportException);
+                    if (!quiet)
+                    {
+                        MessageBox.Show(
+                            "Threat blocking completed, but the backend report failed. See log: " + Logger.LogPath,
+                            "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    return 3;
+                }
+            }
             if (!quiet)
             {
                 MessageBox.Show("Configuration completed. Log: " + Logger.LogPath,
@@ -111,6 +136,25 @@ internal static class Program
             {
             }
 
+            if (!configurationCompleted && reportingConfiguration != null && Logger.IsInitialized)
+            {
+                try
+                {
+                    SendReport(reportingConfiguration, "failed", exception.Message);
+                }
+                catch (Exception reportException)
+                {
+                    try
+                    {
+                        Logger.Write("ERROR: The failed configuration could not be reported to the backend: {0}",
+                            reportException);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
             if (!quiet || !logged)
             {
                 MessageBox.Show(
@@ -119,6 +163,230 @@ internal static class Program
             }
             return 1;
         }
+    }
+
+    private static ReportingConfiguration LoadReportingConfiguration()
+    {
+        string directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "StudyNote", "ThreatIntelFirewallTool");
+        string path = Path.Combine(directory, "reporting.ini");
+        if (!File.Exists(path))
+        {
+            Logger.Write("Backend reporting is not configured; no report will be sent.");
+            return null;
+        }
+
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using (StreamReader reader = new StreamReader(path, Encoding.UTF8, true))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                string trimmedLine = line.Trim();
+                if (trimmedLine.Length == 0 || trimmedLine.StartsWith("#", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                int separator = trimmedLine.IndexOf('=');
+                if (separator <= 0)
+                {
+                    throw new InvalidDataException("Invalid backend reporting configuration line.");
+                }
+
+                string key = trimmedLine.Substring(0, separator).Trim();
+                string value = trimmedLine.Substring(separator + 1).Trim();
+                if ((key != "url" && key != "token") || value.Length == 0 || values.ContainsKey(key))
+                {
+                    throw new InvalidDataException("Backend reporting configuration must contain one url and one token.");
+                }
+                values.Add(key, value);
+            }
+        }
+
+        string endpoint;
+        string token;
+        Uri endpointUri;
+        if (!values.TryGetValue("url", out endpoint) ||
+            !values.TryGetValue("token", out token) ||
+            token.Length < 32 ||
+            !Uri.TryCreate(endpoint, UriKind.Absolute, out endpointUri) ||
+            endpointUri.Scheme != Uri.UriSchemeHttps ||
+            endpointUri.UserInfo.Length != 0 ||
+            endpointUri.Query.Length != 0 ||
+            endpointUri.Fragment.Length != 0 ||
+            !endpointUri.AbsolutePath.TrimEnd('/').EndsWith(ReportEndpointPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                "Backend reporting configuration requires an HTTPS report URL and an API token of at least 32 characters.");
+        }
+
+        Logger.Write("Backend reporting is configured.");
+        return new ReportingConfiguration(endpointUri, token);
+    }
+
+    private static void SendReport(ReportingConfiguration configuration, string status, string message)
+    {
+        DeviceNetworkInfo device = GetDeviceNetworkInfo();
+        string json = "{"
+            + "\"ip\":" + JsonString(device.IpAddress) + ","
+            + "\"mac\":" + JsonString(device.MacAddress) + ","
+            + "\"hostname\":" + JsonString(Environment.MachineName) + ","
+            + "\"status\":" + JsonString(status) + ","
+            + "\"tool_version\":" + JsonString(ToolVersion) + ","
+            + "\"message\":" + JsonString(message)
+            + "}";
+        byte[] body = Encoding.UTF8.GetBytes(json);
+
+        HttpWebRequest request = (HttpWebRequest)WebRequest.Create(configuration.Endpoint);
+        request.Method = "POST";
+        request.ContentType = "application/json; charset=utf-8";
+        request.Accept = "application/json";
+        request.Headers[HttpRequestHeader.Authorization] = "Bearer " + configuration.Token;
+        request.AllowAutoRedirect = false;
+        request.Timeout = 15000;
+        request.ReadWriteTimeout = 15000;
+        request.ContentLength = body.Length;
+
+        using (Stream requestStream = request.GetRequestStream())
+        {
+            requestStream.Write(body, 0, body.Length);
+        }
+
+        try
+        {
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            {
+                string responseBody = reader.ReadToEnd();
+                if (response.StatusCode != HttpStatusCode.OK ||
+                    !Regex.IsMatch(responseBody, "\"accepted\"\\s*:\\s*true", RegexOptions.CultureInvariant))
+                {
+                    throw new InvalidOperationException(
+                        "The backend did not confirm the report. HTTP " + (int)response.StatusCode + ".");
+                }
+            }
+        }
+        catch (WebException exception)
+        {
+            HttpWebResponse response = exception.Response as HttpWebResponse;
+            if (response == null)
+            {
+                throw;
+            }
+
+            using (response)
+            {
+                throw new InvalidOperationException(
+                    "The backend rejected the report. HTTP " + (int)response.StatusCode + ".",
+                    exception);
+            }
+        }
+
+        Logger.Write("Backend accepted the {0} report for {1} ({2}).", status, device.IpAddress, device.MacAddress);
+    }
+
+    private static DeviceNetworkInfo GetDeviceNetworkInfo()
+    {
+        List<DeviceNetworkInfo> candidates = new List<DeviceNetworkInfo>();
+        foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != OperationalStatus.Up ||
+                adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                adapter.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+            {
+                continue;
+            }
+
+            byte[] macBytes = adapter.GetPhysicalAddress().GetAddressBytes();
+            if (macBytes.Length != 6 || macBytes.All(value => value == 0))
+            {
+                continue;
+            }
+
+            IPInterfaceProperties properties = adapter.GetIPProperties();
+            bool hasGateway = properties.GatewayAddresses.Any(
+                gateway => gateway.Address.AddressFamily == AddressFamily.InterNetwork &&
+                           !gateway.Address.Equals(IPAddress.Any));
+            int adapterPriority = adapter.NetworkInterfaceType == NetworkInterfaceType.Ethernet
+                ? 0
+                : adapter.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? 1 : 2;
+            string macAddress = BitConverter.ToString(macBytes).Replace('-', ':');
+
+            foreach (UnicastIPAddressInformation address in properties.UnicastAddresses)
+            {
+                IPAddress ipAddress = address.Address;
+                if (ipAddress.AddressFamily != AddressFamily.InterNetwork ||
+                    IPAddress.IsLoopback(ipAddress))
+                {
+                    continue;
+                }
+
+                byte[] ipBytes = ipAddress.GetAddressBytes();
+                if (ipBytes[0] == 169 && ipBytes[1] == 254)
+                {
+                    continue;
+                }
+
+                candidates.Add(new DeviceNetworkInfo(
+                    ipAddress.ToString(), macAddress, hasGateway, adapterPriority));
+            }
+        }
+
+        DeviceNetworkInfo selected = candidates
+            .OrderByDescending(candidate => candidate.HasGateway)
+            .ThenBy(candidate => candidate.AdapterPriority)
+            .FirstOrDefault();
+        if (selected == null)
+        {
+            throw new InvalidOperationException("No active network adapter with a valid IPv4 address and MAC address was found.");
+        }
+
+        return selected;
+    }
+
+    private static string JsonString(string value)
+    {
+        StringBuilder escaped = new StringBuilder("\"");
+        foreach (char character in value)
+        {
+            switch (character)
+            {
+                case '"':
+                    escaped.Append("\\\"");
+                    break;
+                case '\\':
+                    escaped.Append("\\\\");
+                    break;
+                case '\b':
+                    escaped.Append("\\b");
+                    break;
+                case '\f':
+                    escaped.Append("\\f");
+                    break;
+                case '\n':
+                    escaped.Append("\\n");
+                    break;
+                case '\r':
+                    escaped.Append("\\r");
+                    break;
+                case '\t':
+                    escaped.Append("\\t");
+                    break;
+                default:
+                    if (character < 0x20)
+                    {
+                        escaped.Append("\\u").Append(((int)character).ToString("x4"));
+                    }
+                    else
+                    {
+                        escaped.Append(character);
+                    }
+                    break;
+            }
+        }
+        return escaped.Append('"').ToString();
     }
 
     private static bool IsAdministrator()
@@ -404,6 +672,34 @@ internal static class Program
         File.Replace(temporaryPath, prepared.HostsPath, null);
         prepared.TemporaryPath = null;
         Logger.Write("Updated hosts file. Backup: {0}", backupPath);
+    }
+
+    private sealed class ReportingConfiguration
+    {
+        public readonly Uri Endpoint;
+        public readonly string Token;
+
+        public ReportingConfiguration(Uri endpoint, string token)
+        {
+            Endpoint = endpoint;
+            Token = token;
+        }
+    }
+
+    private sealed class DeviceNetworkInfo
+    {
+        public readonly string IpAddress;
+        public readonly string MacAddress;
+        public readonly bool HasGateway;
+        public readonly int AdapterPriority;
+
+        public DeviceNetworkInfo(string ipAddress, string macAddress, bool hasGateway, int adapterPriority)
+        {
+            IpAddress = ipAddress;
+            MacAddress = macAddress;
+            HasGateway = hasGateway;
+            AdapterPriority = adapterPriority;
+        }
     }
 
     private sealed class PreparedHosts

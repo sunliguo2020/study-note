@@ -26,3 +26,24 @@
 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\install.log` 中。进程退出码非零表示
 执行失败。如果应用防火墙规则时发生错误，部分规则可能已经更改；重新运行前，请检查
 日志和此工具管理的防火墙规则组。
+
+## 上报到 WordPress 后台
+
+启用 WordPress 插件后，在 **设置 → 希沃设备上报** 复制 API 令牌。在每台设备上以管理员身份创建：
+
+`%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`
+
+文件内容如下，将地址替换为实际 WordPress HTTPS 域名，并填入后台生成的令牌：
+
+```ini
+url=https://<WordPress 域名>/wp-json/study-note-seewo/v1/report
+token=<API 令牌>
+```
+
+此文件包含可上报的 API 令牌，请限制为仅 `SYSTEM` 和 `Administrators` 可访问：
+
+```bat
+icacls "%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini" /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)"
+```
+
+配置文件缺失时，工具保持原行为且不发送上报；配置文件存在但格式、HTTPS 地址或令牌无效时，工具会停止执行并记录错误。封堵操作成功后，工具自动提交设备 IPv4、MAC、计算机名、工具版本和 `completed` 状态；封堵异常时会尝试提交 `failed` 状态。上报成功后 WordPress 才会确认接收；成功封堵但上报失败时工具以退出码 `3` 结束并记录错误。上报错误和响应信息写入上述日志，但不会记录令牌。
