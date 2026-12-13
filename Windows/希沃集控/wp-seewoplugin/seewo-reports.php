@@ -555,15 +555,26 @@ final class StudyNote_Seewo_Threat_Reports
         echo '</ul></details>';
     }
 
-    private static function render_raw_payload($raw_payload)
+    private static function render_raw_payload($raw_payload, $mac)
     {
         if (!is_string($raw_payload) || $raw_payload === '') {
             echo '<span>无原始数据</span>';
             return;
         }
 
-        echo '<details><summary>查看原始 JSON</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:30em;overflow:auto;">' .
-            esc_html($raw_payload) . '</pre></details>';
+        $dialog_id = 'sn-seewo-raw-' . md5($mac);
+        $title_id = $dialog_id . '-title';
+
+        echo '<button type="button" class="button button-small sn-seewo-open-raw" data-dialog-target="' .
+            esc_attr($dialog_id) . '">查看 JSON</button>';
+        echo '<dialog id="' . esc_attr($dialog_id) . '" class="sn-seewo-raw-dialog" aria-labelledby="' .
+            esc_attr($title_id) . '" style="width:90vw;max-width:1100px;max-height:85vh;padding:20px;border:1px solid #8c8f94;border-radius:4px;">';
+        echo '<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">';
+        echo '<h2 id="' . esc_attr($title_id) . '" style="margin:0;">原始上报 JSON</h2>';
+        echo '<form method="dialog"><button type="submit" class="button">关闭</button></form>';
+        echo '</div>';
+        echo '<pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:68vh;overflow:auto;background:#f6f7f7;padding:12px;border:1px solid #dcdcde;border-radius:4px;">' .
+            esc_html($raw_payload) . '</pre></dialog>';
     }
 
     private static function format_network_values($adapter, $key)
@@ -760,6 +771,25 @@ final class StudyNote_Seewo_Threat_Reports
                         }
                     });
                 }
+
+                var rawButtons = document.querySelectorAll('.sn-seewo-open-raw');
+                for (var rawIndex = 0; rawIndex < rawButtons.length; rawIndex++) {
+                    rawButtons[rawIndex].addEventListener('click', function () {
+                        var dialog = document.getElementById(this.getAttribute('data-dialog-target'));
+                        if (dialog && typeof dialog.showModal === 'function') {
+                            dialog.showModal();
+                        }
+                    });
+                }
+
+                var rawDialogs = document.querySelectorAll('.sn-seewo-raw-dialog');
+                for (var dialogIndex = 0; dialogIndex < rawDialogs.length; dialogIndex++) {
+                    rawDialogs[dialogIndex].addEventListener('click', function (event) {
+                        if (event.target === this) {
+                            this.close();
+                        }
+                    });
+                }
             })();
             </script>
 
@@ -802,7 +832,7 @@ final class StudyNote_Seewo_Threat_Reports
                                 <td><?php echo esc_html($report['tool_version']); ?></td>
                                 <td><?php echo esc_html((string) $report['report_count']); ?></td>
                                 <td><?php echo esc_html($report['message']); ?></td>
-                                <td><?php self::render_raw_payload($report['last_report_payload']); ?></td>
+                                <td><?php self::render_raw_payload($report['last_report_payload'], $report['mac']); ?></td>
                                 <td>
                                     <form
                                         method="post"
