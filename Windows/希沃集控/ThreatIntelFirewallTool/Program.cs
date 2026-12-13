@@ -24,7 +24,7 @@ internal static class Program
     private const string BeginMarker = "# BEGIN StudyNote Threat Intel";
     private const string EndMarker = "# END StudyNote Threat Intel";
     private const int AddressesPerRule = 100;
-    private const string ToolVersion = "2.0.0";
+    private const string ToolVersion = "2.0.2";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
     private const string SeewoRegistrySubkey = @"SOFTWARE\SeewoServiceIot";
@@ -488,13 +488,50 @@ internal static class Program
 
             using (response)
             {
+                string responseBody = ReadErrorResponseBody(response);
+                string responseDetails = responseBody.Length == 0
+                    ? String.Empty
+                    : " Response body: " + responseBody;
                 throw new InvalidOperationException(
-                    "The backend rejected the report. HTTP " + (int)response.StatusCode + ".",
+                    "The backend rejected the report. HTTP " + (int)response.StatusCode + "." + responseDetails,
                     exception);
             }
         }
 
         Logger.Write("Backend accepted the {0} report for {1} ({2}).", status, device.IpAddress, device.MacAddress);
+    }
+
+    private static string ReadErrorResponseBody(HttpWebResponse response)
+    {
+        const int maxLength = 2048;
+        Stream responseStream = response.GetResponseStream();
+        if (responseStream == null)
+        {
+            return String.Empty;
+        }
+
+        using (responseStream)
+        using (StreamReader reader = new StreamReader(responseStream, Encoding.UTF8))
+        {
+            char[] buffer = new char[maxLength + 1];
+            int length = 0;
+            while (length < buffer.Length)
+            {
+                int read = reader.Read(buffer, length, buffer.Length - length);
+                if (read == 0)
+                {
+                    break;
+                }
+                length += read;
+            }
+
+            string body = new String(buffer, 0, Math.Min(length, maxLength));
+            if (length > maxLength)
+            {
+                body += " [truncated]";
+            }
+            return Regex.Replace(body, @"\s+", " ").Trim();
+        }
     }
 
     private static DeviceNetworkInfo GetDeviceNetworkInfo()
@@ -554,6 +591,13 @@ internal static class Program
         return !parsedAddress.IsIPv6LinkLocal;
     }
 
+    private static string FormatIpAddress(IPAddress address)
+    {
+        return address.AddressFamily == AddressFamily.InterNetworkV6
+            ? new IPAddress(address.GetAddressBytes()).ToString()
+            : address.ToString();
+    }
+
     private static NetworkAdapterInfo GetNetworkAdapter(NetworkInterfaceType interfaceType)
     {
         List<NetworkAdapterInfo> candidates = new List<NetworkAdapterInfo>();
@@ -585,7 +629,7 @@ internal static class Program
                     string subnetMask = ipAddress.AddressFamily == AddressFamily.InterNetwork
                         ? address.IPv4Mask.ToString()
                         : String.Empty;
-                    addresses.Add(new NetworkAddressInfo(ipAddress.ToString(), subnetMask));
+                    addresses.Add(new NetworkAddressInfo(FormatIpAddress(ipAddress), subnetMask));
                 }
 
                 IPv4InterfaceProperties ipv4Properties = properties.GetIPv4Properties();
@@ -601,12 +645,12 @@ internal static class Program
                     BitConverter.ToString(macBytes).Replace('-', ':'),
                     addresses,
                     properties.GatewayAddresses
-                        .Select(gateway => gateway.Address.ToString())
+                        .Select(gateway => FormatIpAddress(gateway.Address))
                         .Where(value => value != IPAddress.Any.ToString() && value != IPAddress.IPv6Any.ToString())
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList(),
                     properties.DnsAddresses
-                        .Select(address => address.ToString())
+                        .Select(FormatIpAddress)
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToList(),
                     dhcpEnabled));
