@@ -431,7 +431,9 @@ final class StudyNote_Seewo_Threat_Reports
         $requested_orderby = isset($_POST['orderby']) && is_string($_POST['orderby'])
             ? sanitize_key(wp_unslash($_POST['orderby']))
             : '';
-        $orderby = in_array($requested_orderby, array('ip', 'mac'), true) ? $requested_orderby : 'mac';
+        $orderby = in_array($requested_orderby, array('ip', 'mac', 'last_reported_at'), true)
+            ? $requested_orderby
+            : 'mac';
         $requested_order = isset($_POST['order']) && is_string($_POST['order'])
             ? sanitize_key(wp_unslash($_POST['order']))
             : '';
@@ -471,6 +473,14 @@ final class StudyNote_Seewo_Threat_Reports
 
         echo '<th scope="col"' . $aria_sort . '><a href="' . esc_url($url) . '">' .
             esc_html($label . $indicator) . '</a></th>';
+    }
+
+    private static function format_beijing_datetime($utc_datetime)
+    {
+        $datetime = new DateTimeImmutable($utc_datetime, new DateTimeZone('UTC'));
+        return $datetime
+            ->setTimezone(new DateTimeZone('Asia/Shanghai'))
+            ->format('Y-m-d H:i:s');
     }
 
     private static function render_network_details($network_json)
@@ -572,7 +582,7 @@ final class StudyNote_Seewo_Threat_Reports
             ? sanitize_key(wp_unslash($_GET['orderby']))
             : '';
         $orderby = $requested_orderby !== '' ? $requested_orderby : 'mac';
-        if (!in_array($orderby, array('ip', 'mac'), true)) {
+        if (!in_array($orderby, array('ip', 'mac', 'last_reported_at'), true)) {
             $orderby = 'mac';
         }
         $requested_order = isset($_GET['order']) && is_string($_GET['order'])
@@ -591,7 +601,9 @@ final class StudyNote_Seewo_Threat_Reports
         $total_pages = max(1, (int) ceil($total / $per_page));
         $current_page = min($current_page, $total_pages);
         $offset = ($current_page - 1) * $per_page;
-        $order_expression = $orderby === 'ip' ? 'INET6_ATON(ip)' : 'mac';
+        $order_expression = $orderby === 'ip'
+            ? 'INET6_ATON(ip)'
+            : ($orderby === 'last_reported_at' ? 'last_reported_at' : 'mac');
         $reports = $wpdb->get_results(
             $wpdb->prepare(
                 "SELECT mac, ip, remark, wired_network, wireless_network, hostname, status, message, tool_version, last_reported_at, report_count
@@ -742,7 +754,7 @@ final class StudyNote_Seewo_Threat_Reports
                         <th>有线网卡</th>
                         <th>无线网卡</th>
                         <th>封堵状态</th>
-                        <th>上报时间（UTC）</th>
+                        <?php self::render_sort_heading('last_reported_at', '上报时间', $orderby, $order); ?>
                         <th>工具版本</th>
                         <th>上报次数</th>
                         <th>说明</th>
@@ -762,7 +774,7 @@ final class StudyNote_Seewo_Threat_Reports
                                 <td><?php self::render_network_details($report['wired_network']); ?></td>
                                 <td><?php self::render_network_details($report['wireless_network']); ?></td>
                                 <td><?php echo esc_html($report['status'] === 'completed' ? '封堵完成' : '失败'); ?></td>
-                                <td><?php echo esc_html($report['last_reported_at']); ?></td>
+                                <td><?php echo esc_html(self::format_beijing_datetime($report['last_reported_at'])); ?></td>
                                 <td><?php echo esc_html($report['tool_version']); ?></td>
                                 <td><?php echo esc_html((string) $report['report_count']); ?></td>
                                 <td><?php echo esc_html($report['message']); ?></td>
