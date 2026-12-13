@@ -1,0 +1,1 @@
+http://xxx.com/wp-json/study-note-seewo/v1/report
