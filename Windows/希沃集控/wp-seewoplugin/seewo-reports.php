@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: 校园希沃一体机集控
- * Description: Collects threat-blocking completion reports from Seewo classroom devices.
+ * Description: Collects task execution reports from Seewo classroom devices.
  * Version: 1.1.0
  * Requires at least: 5.8
  * Requires PHP: 7.4

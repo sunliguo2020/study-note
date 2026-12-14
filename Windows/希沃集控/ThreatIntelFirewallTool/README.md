@@ -2,12 +2,7 @@
 
 通用的 Windows 管理员任务执行器。每次部署可将不同的 `.bat` 或 `.cmd` 文件作为参数传入，
 工具负责以管理员权限执行脚本、记录标准输出和错误、检查退出码，并向 WordPress 后台上报任务结果。
-防火墙封堵保留为 `--legacy-firewall` 兼容模式；不传 `--task-bat` 时默认仍可运行原防火墙逻辑。
-
-此 Windows 工具会应用从上级目录中的源批处理文件提取的 IP 地址和域名列表。
-这些指标未经独立验证，也可能已经过时。
-特别是，hosts 列表包含 `github.com` 和其他常用服务的域名；启用此配置期间，
-这些域名将解析到 `127.0.0.1`。
+教体局要求的防火墙封堵脚本已放入 `TaskPackage\task.bat`，编译时会作为任务包嵌入 EXE。
 
 ## 编译
 
@@ -20,6 +15,10 @@
 - 可放置配套脚本、配置文件、插件、安装包或可执行文件。
 - 编译时目录中的文件会递归嵌入 EXE，目标机无需再上传任务文件。
 - 可修改 `TaskPackage\task-name.txt` 设置后台显示的任务名称；不存在时使用主文件名。
+
+当前 `TaskPackage\task.bat` 已设置为教体局下发的
+`windows自带的防火墙防“命中自定义威胁情报指标”.bat`，
+其中会启动 Windows 防火墙服务、启用所有防火墙配置文件，并按脚本中的规则封堵指定 IP。
 
 希沃集控只需上传编译后的一个 EXE，并部署短参数：
 
@@ -44,7 +43,6 @@ StudyNoteTaskRunner.exe --quiet --token=<32位API令牌>
 - `--task-bat <path>`：可选兼容模式，指定目标机上已有的外部 `.bat` 或 `.cmd` 文件。
 - `--task-name <name>`：外部任务模式下可选，用于后台说明；嵌入任务使用 `TaskPackage\task-name.txt`。
 - `--task-timeout=<seconds>`：可选，超时秒数，默认 1800，最大 86400。
-- `--legacy-firewall`：执行原有防火墙封堵逻辑，不执行批处理任务。
 
 批处理脚本以退出码 `0` 表示成功，非零退出码表示失败。超时会终止脚本并报告失败。
 脚本的标准输出和标准错误会写入日志，敏感脚本内容应自行控制。
@@ -52,16 +50,31 @@ StudyNoteTaskRunner.exe --quiet --token=<32位API令牌>
 正常运行批处理任务时会显示确认提示。使用 `--quiet` 可隐藏确认和成功提示。
 可执行文件清单仍会触发 Windows 标准的 UAC 管理员权限确认；程序不会绕过 UAC。
 
-使用 `--legacy-firewall` 时，此工具会为所有配置文件启用 Windows 防火墙，只管理其专属
-`StudyNote Threat Intel` 组中的防火墙规则，并更新系统 hosts 文件。
-该组之外的现有防火墙规则不会受到影响。更新 hosts 文件时，工具会移除与所提供列表
-匹配的条目，同时保留无关条目，然后添加带有明确标记的托管区块。
-替换 hosts 文件前会创建带时间戳的备份。
+教体局原始 BAT 作为嵌入任务直接执行：
+
+```bat
+net start mpssvc
+netsh advfirewall set allprofiles state on
+netsh advfirewall firewall delete rule name="BlockIPRange"
+netsh advfirewall firewall add rule name="BlockIPRange" ...
+```
+
+执行行为由任务包中的 BAT 决定；工具本身不再另外实现防火墙规则或修改 hosts 文件。
+
+### 原始 BAT 重复执行说明
+
+- 防火墙规则不是直接追加：BAT 开始时执行一次
+  `netsh advfirewall firewall delete rule name="BlockIPRange"`，
+  会删除名称为 `BlockIPRange` 的现有规则，再按当前 BAT 内容重新添加。
+- 因此重复运行不会因前一次运行而累加旧 IP；旧规则先被删除，新规则再按当前脚本生成。
+  如果当前脚本中同一个 IP出现多次，则同名规则可能各自保留该 IP 的重复项，
+  与本次 BAT 内容一致。
+- 原始 BAT 不包含修改 Windows `hosts` 文件的命令，所以多次运行不会重复写入
+  或追加 hosts 内容，脚本也不会备份或清理 hosts。
 
 此工具不会安装服务、计划任务、启动项或其他持久化组件。运行进度和错误会记录在
 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\install.log` 中。进程退出码非零表示
-执行失败。如果应用防火墙规则时发生错误，部分规则可能已经更改；重新运行前，请检查
-日志和此工具管理的防火墙规则组。
+执行失败。如果任务执行中途失败，任务可能已部分完成；重新运行前请检查日志和任务自身的行为。
 
 ## 上报到 WordPress 后台
 
@@ -69,10 +82,10 @@ StudyNoteTaskRunner.exe --quiet --token=<32位API令牌>
 
 ```bat
 build.bat StudyNoteTaskRunner.exe
-StudyNoteTaskRunner.exe --task-bat "C:\SeewoTasks\update-system.bat" --task-name "系统更新" --quiet --token=<32位API令牌>
+StudyNoteTaskRunner.exe --quiet --token=<32位API令牌>
 ```
 
-首次运行时，工具会将内嵌 URL 和令牌写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`，并限制为仅 `SYSTEM` 和本机管理员可访问，然后静默执行指定任务并上报。后续运行可只传 `--quiet` 和任务参数，继续使用本机已保存的配置。
+首次运行时，工具会将内嵌 URL 和令牌写入 `%ProgramData%\StudyNote\ThreatIntelFirewallTool\reporting.ini`，并限制为仅 `SYSTEM` 和本机管理员可访问，然后静默执行嵌入任务并上报。后续运行可只传 `--quiet`，继续使用本机已保存的配置。
 
 此方案不会把令牌写入 EXE，但令牌会出现在集控参数中，可能被能查看部署配置的管理员读取。HTTP 不加密请求内容，令牌和设备信息可能被网络中的其他人截获；仅在可信内网使用，条件允许时仍应启用 HTTPS。若令牌曾以 48 位格式生成，请先点击后台按钮轮换为新的 32 位令牌。工具仍支持手动的 `--report-url <url> --report-token <token>` 参数及预先配置 `reporting.ini` 的方式。
 

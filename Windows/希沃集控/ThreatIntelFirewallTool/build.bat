@@ -40,9 +40,6 @@ if exist "%TASK_DIR%\task.bat" (
   /out:"%OUTPUT%" ^
   /win32manifest:"%~dp0app.manifest" ^
   /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll ^
-  /resource:"%~dp0firewall-ips.txt",ThreatIntelFirewallTool.firewall-ips.txt ^
-  /resource:"%~dp0hosts-domains.txt",ThreatIntelFirewallTool.hosts-domains.txt ^
-  /resource:"%~dp0hosts-remove.txt",ThreatIntelFirewallTool.hosts-remove.txt ^
   /resource:"%~dp0report-url.txt",ThreatIntelFirewallTool.report-url.txt ^
   %RESOURCE_ARGS% ^
   "%~dp0Program.cs"
