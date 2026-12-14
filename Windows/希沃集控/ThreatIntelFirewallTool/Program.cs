@@ -75,6 +75,7 @@ internal static class Program
 
         ReportingConfiguration reportingConfiguration = null;
         bool taskCompleted = false;
+        string taskOutput = String.Empty;
         try
         {
             // 任务可能修改系统设置，因此必须以管理员身份运行。
@@ -125,18 +126,19 @@ internal static class Program
 
                 // 统一检查任务退出码，并在成功或失败后向后台报告。
                 int exitCode = embeddedTask
-                    ? ExecuteEmbeddedTask(ref taskName, taskTimeoutSeconds)
-                    : ExecuteBatchTask(taskBatPath, taskTimeoutSeconds);
+                    ? ExecuteEmbeddedTask(ref taskName, taskTimeoutSeconds, out taskOutput)
+                    : ExecuteBatchTask(taskBatPath, taskTimeoutSeconds, out taskOutput);
                 taskCompleted = exitCode == 0;
-                string message = exitCode == 0
+                string summary = exitCode == 0
                     ? "Task \"" + taskName + "\" completed successfully."
                     : "Task \"" + taskName + "\" failed with batch exit code " + exitCode + ".";
 
                 if (exitCode != 0)
                 {
-                    throw new InvalidOperationException(message);
+                    throw new InvalidOperationException(summary);
                 }
 
+                string message = FormatTaskReportMessage(summary, taskOutput);
                 Logger.Write("{0}", message);
                 if (reportingConfiguration != null)
                 {
@@ -173,6 +175,7 @@ internal static class Program
         }
         catch (Exception exception)
         {
+            string failureMessage = FormatTaskReportMessage(exception.Message, taskOutput);
             bool logged = false;
             try
             {
@@ -187,7 +190,7 @@ internal static class Program
             {
                 try
                 {
-                    SendReport(reportingConfiguration, "failed", exception.Message);
+                    SendReport(reportingConfiguration, "failed", failureMessage);
                 }
                 catch (Exception reportException)
                 {
@@ -357,8 +360,9 @@ internal static class Program
                          String.Equals(name, EmbeddedTaskCmdResource, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static int ExecuteEmbeddedTask(ref string taskName, int timeoutSeconds)
+    private static int ExecuteEmbeddedTask(ref string taskName, int timeoutSeconds, out string taskOutput)
     {
+        taskOutput = String.Empty;
         Assembly assembly = Assembly.GetExecutingAssembly();
         string[] resourceNames = assembly.GetManifestResourceNames();
         string taskResource = resourceNames.FirstOrDefault(name =>
@@ -441,7 +445,7 @@ internal static class Program
                 taskResource.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
                     ? "task.cmd"
                     : "task.bat");
-            return ExecuteBatchTask(taskBatPath, timeoutSeconds);
+            return ExecuteBatchTask(taskBatPath, timeoutSeconds, out taskOutput);
         }
         finally
         {
@@ -459,8 +463,9 @@ internal static class Program
         }
     }
 
-    private static int ExecuteBatchTask(string taskBatPath, int timeoutSeconds)
+    private static int ExecuteBatchTask(string taskBatPath, int timeoutSeconds, out string taskOutput)
     {
+        taskOutput = String.Empty;
         taskBatPath = taskBatPath == null ? String.Empty : taskBatPath.Trim();
         if (taskBatPath.Length == 0)
         {
@@ -489,6 +494,8 @@ internal static class Program
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = Path.GetDirectoryName(taskBatPath)
         };
 
@@ -523,11 +530,14 @@ internal static class Program
                 {
                 }
                 process.WaitForExit();
+                process.WaitForExit();
+                taskOutput = CombineTaskOutput(standardOutput, standardError);
                 throw new TimeoutException(
                     "The batch task exceeded its " + timeoutSeconds + "-second timeout.");
             }
 
             process.WaitForExit();
+            taskOutput = CombineTaskOutput(standardOutput, standardError);
             Logger.Write("Batch task exit code: {0}", process.ExitCode);
             if (standardOutput.Length > 0)
             {
@@ -539,6 +549,50 @@ internal static class Program
             }
             return process.ExitCode;
         }
+    }
+
+    private static string CombineTaskOutput(StringBuilder standardOutput, StringBuilder standardError)
+    {
+        List<string> sections = new List<string>();
+        if (standardOutput.Length > 0)
+        {
+            sections.Add("stdout: " + standardOutput.ToString().Trim());
+        }
+        if (standardError.Length > 0)
+        {
+            sections.Add("stderr: " + standardError.ToString().Trim());
+        }
+        return String.Join(" | ", sections);
+    }
+
+    private static string FormatTaskReportMessage(string summary, string taskOutput)
+    {
+        const int maxMessageLength = 900;
+        const string outputPrefix = " Output: ";
+
+        summary = Regex.Replace(summary ?? String.Empty, @"\s+", " ").Trim();
+        taskOutput = Regex.Replace(taskOutput ?? String.Empty, @"\s+", " ").Trim();
+        if (summary.Length > maxMessageLength)
+        {
+            summary = summary.Substring(0, maxMessageLength);
+        }
+        if (taskOutput.Length == 0)
+        {
+            return summary;
+        }
+
+        int availableOutputLength = maxMessageLength - summary.Length - outputPrefix.Length;
+        if (availableOutputLength <= 0)
+        {
+            return summary;
+        }
+        if (taskOutput.Length > availableOutputLength)
+        {
+            taskOutput = availableOutputLength > 3
+                ? taskOutput.Substring(0, availableOutputLength - 3) + "..."
+                : taskOutput.Substring(0, availableOutputLength);
+        }
+        return summary + outputPrefix + taskOutput;
     }
 
     private static string LoadEmbeddedReportUrl()
