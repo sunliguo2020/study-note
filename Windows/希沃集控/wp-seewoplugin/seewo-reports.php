@@ -29,6 +29,7 @@ final class StudyNote_Seewo_Threat_Reports
         add_action('admin_menu', array('StudyNote_Seewo_Threat_Reports_Admin', 'register_admin_page'));
         add_action('admin_post_sn_seewo_generate_token', array('StudyNote_Seewo_Threat_Reports_Admin', 'generate_token'));
         add_action('admin_post_sn_seewo_delete_report', array('StudyNote_Seewo_Threat_Reports_Admin', 'delete_report'));
+        add_action('admin_post_sn_seewo_export_reports', array('StudyNote_Seewo_Threat_Reports_Admin', 'export_reports'));
     }
 
     public static function activate()

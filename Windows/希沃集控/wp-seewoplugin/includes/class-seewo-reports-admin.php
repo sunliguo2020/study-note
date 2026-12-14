@@ -103,6 +103,94 @@ final class StudyNote_Seewo_Threat_Reports_Admin
         exit;
     }
 
+    public static function export_reports()
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die('You are not allowed to export Seewo reports.');
+        }
+        check_admin_referer('sn_seewo_export_reports');
+
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'seewo_threat_reports';
+        $exported_at = wp_date('Y-m-d H:i:s');
+        $filename_timestamp = wp_date('Ymd-His');
+        $last_id = 0;
+        $batch_size = 200;
+
+        $output = fopen('php://temp/maxmemory:5242880', 'w+');
+        if ($output === false) {
+            wp_die('Unable to create the CSV export stream.');
+        }
+
+        fwrite($output, "\xEF\xBB\xBF");
+        fputcsv($output, array(
+            '记录 ID',
+            'MAC',
+            'IP',
+            '教室备注',
+            '设备名',
+            '任务状态',
+            '说明',
+            '工具版本',
+            '最近上报时间（UTC）',
+            '上报次数',
+            '有线网卡信息（JSON）',
+            '无线网卡信息（JSON）',
+            '原始上报内容（JSON）',
+        ));
+
+        while (true) {
+            $reports = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT id, mac, ip, remark, hostname, status, message, tool_version, last_reported_at,
+                        report_count, wired_network, wireless_network, last_report_payload
+                    FROM {$table_name}
+                    WHERE id > %d
+                    ORDER BY id ASC
+                    LIMIT %d",
+                    $last_id,
+                    $batch_size
+                ),
+                ARRAY_A
+            );
+            if (!is_array($reports)) {
+                fclose($output);
+                wp_die(
+                    'Unable to load report records for export. ' .
+                    ($wpdb->last_error !== '' ? esc_html($wpdb->last_error) : '')
+                );
+            }
+            if (empty($reports)) {
+                break;
+            }
+
+            foreach ($reports as $report) {
+                fputcsv($output, array_map(array(__CLASS__, 'csv_safe_value'), array_values($report)));
+                $last_id = (int) $report['id'];
+            }
+        }
+
+        fputcsv($output, array('导出时间', $exported_at));
+        rewind($output);
+        nocache_headers();
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="seewo-reports-' . $filename_timestamp . '.csv"');
+        header('X-Content-Type-Options: nosniff');
+        fpassthru($output);
+        fclose($output);
+        exit;
+    }
+
+    private static function csv_safe_value($value)
+    {
+        $value = is_scalar($value) ? (string) $value : '';
+        if (preg_match('/^[\t\r\n ]*[=+\-@]/', $value)) {
+            return "'" . $value;
+        }
+        return $value;
+    }
+
     private static function render_sort_heading($column, $label, $current_orderby, $current_order, $search_term, $search_status)
     {
         $is_current = $current_orderby === $column;
@@ -456,6 +544,12 @@ final class StudyNote_Seewo_Threat_Reports_Admin
             </script>
 
             <h2>设备最近上报</h2>
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:12px 0;">
+                <input type="hidden" name="action" value="sn_seewo_export_reports" />
+                <?php wp_nonce_field('sn_seewo_export_reports'); ?>
+                <?php submit_button('导出全部记录为 CSV', 'secondary', 'submit', false); ?>
+                <span class="description">导出全部设备记录，不受当前查找或筛选条件影响。</span>
+            </form>
             <form method="get" class="search-box" style="margin:12px 0;">
                 <input type="hidden" name="page" value="sn-seewo-reports" />
                 <input type="hidden" name="orderby" value="<?php echo esc_attr($orderby); ?>" />
