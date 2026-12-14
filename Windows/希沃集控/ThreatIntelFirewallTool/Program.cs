@@ -24,9 +24,13 @@ internal static class Program
     private const string BeginMarker = "# BEGIN StudyNote Threat Intel";
     private const string EndMarker = "# END StudyNote Threat Intel";
     private const int AddressesPerRule = 100;
-    private const string ToolVersion = "2.0.2";
+    private const string ToolVersion = "3.0.0";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
+    private const string EmbeddedTaskPrefix = "StudyNoteTaskPackage/";
+    private const string EmbeddedTaskNameResource = "StudyNoteTaskPackage/task-name.txt";
+    private const string EmbeddedTaskBatResource = "StudyNoteTaskPackage/task.bat";
+    private const string EmbeddedTaskCmdResource = "StudyNoteTaskPackage/task.cmd";
     private const string SeewoRegistrySubkey = @"SOFTWARE\SeewoServiceIot";
     private static readonly Regex DomainPattern = new Regex(
         @"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$",
@@ -38,6 +42,11 @@ internal static class Program
         bool quiet;
         bool configureReporting;
         bool useEmbeddedReportUrl;
+        bool embeddedTask;
+        bool legacyFirewall;
+        string taskName;
+        string taskBatPath;
+        int taskTimeoutSeconds;
         string reportUrl;
         string reportToken;
         if (!TryParseArguments(
@@ -45,14 +54,28 @@ internal static class Program
             out quiet,
             out configureReporting,
             out useEmbeddedReportUrl,
+            out embeddedTask,
+            out legacyFirewall,
+            out taskName,
+            out taskBatPath,
+            out taskTimeoutSeconds,
             out reportUrl,
             out reportToken))
         {
             MessageBox.Show(
-                "Usage: StudyNoteThreatIntel.exe [--quiet] [--token=<32-character-token>]\n" +
-                "       StudyNoteThreatIntel.exe [--quiet] [--report-url <url> --report-token <token>]",
-                "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "Usage: StudyNoteTaskRunner.exe [--embedded-task] [--quiet]\n" +
+                "       StudyNoteTaskRunner.exe --task-bat <bat-path> [--task-name <name>] [--quiet]\n" +
+                "       [--token=<32-character-token>]\n" +
+                "       StudyNoteTaskRunner.exe --legacy-firewall [--quiet] [--token=<32-character-token>]",
+                "StudyNote Task Runner", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 2;
+        }
+
+        if (!configureReporting && !legacyFirewall && !embeddedTask &&
+            taskBatPath == null)
+        {
+            embeddedTask = HasEmbeddedTask();
+            legacyFirewall = !embeddedTask;
         }
 
         ReportingConfiguration reportingConfiguration = null;
@@ -86,6 +109,69 @@ internal static class Program
             }
 
             reportingConfiguration = LoadReportingConfiguration();
+            if (embeddedTask || taskBatPath != null)
+            {
+                if (!quiet)
+                {
+                    DialogResult result = MessageBox.Show(
+                        "This will execute " + (embeddedTask ? "the task embedded in this program" : "the task batch file:\n" + taskBatPath) +
+                        "\n\nContinue?",
+                        "Run batch task",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (result != DialogResult.Yes)
+                    {
+                        Logger.Write("Batch task cancelled by user.");
+                        return 0;
+                    }
+                }
+
+                int exitCode = embeddedTask
+                    ? ExecuteEmbeddedTask(ref taskName, taskTimeoutSeconds)
+                    : ExecuteBatchTask(taskBatPath, taskTimeoutSeconds);
+                configurationCompleted = exitCode == 0;
+                string message = exitCode == 0
+                    ? "Task \"" + taskName + "\" completed successfully."
+                    : "Task \"" + taskName + "\" failed with batch exit code " + exitCode + ".";
+
+                if (exitCode != 0)
+                {
+                    throw new InvalidOperationException(message);
+                }
+
+                Logger.Write("{0}", message);
+                if (reportingConfiguration != null)
+                {
+                    try
+                    {
+                        SendReport(reportingConfiguration, "completed", message);
+                    }
+                    catch (Exception reportException)
+                    {
+                        Logger.Write("ERROR: Task completed, but the backend report failed: {0}", reportException);
+                        if (!quiet)
+                        {
+                            MessageBox.Show(
+                                "Task completed, but the backend report failed. See log: " + Logger.LogPath,
+                                "StudyNote Task Runner",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        }
+                        return 3;
+                    }
+                }
+                if (!quiet)
+                {
+                    MessageBox.Show(
+                        "Task completed. Log: " + Logger.LogPath,
+                        "StudyNote Task Runner",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                return 0;
+            }
+
             List<string> addresses = LoadValues("ThreatIntelFirewallTool.firewall-ips.txt");
             List<string> domains = LoadValues("ThreatIntelFirewallTool.hosts-domains.txt");
             List<string> domainsToRemove = LoadValues("ThreatIntelFirewallTool.hosts-remove.txt");
@@ -196,8 +282,8 @@ internal static class Program
             if (!quiet || !logged)
             {
                 MessageBox.Show(
-                    "Configuration failed. " + (logged ? "See log: " + Logger.LogPath : exception.Message),
-                    "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    "Task failed. " + (logged ? "See log: " + Logger.LogPath : exception.Message),
+                    "StudyNote Task Runner", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             return 1;
         }
@@ -208,20 +294,65 @@ internal static class Program
         out bool quiet,
         out bool configureReporting,
         out bool useEmbeddedReportUrl,
+        out bool embeddedTask,
+        out bool legacyFirewall,
+        out string taskName,
+        out string taskBatPath,
+        out int taskTimeoutSeconds,
         out string reportUrl,
         out string reportToken)
     {
         quiet = false;
         configureReporting = false;
         useEmbeddedReportUrl = false;
+        embeddedTask = false;
+        legacyFirewall = false;
+        taskName = null;
+        taskBatPath = null;
+        taskTimeoutSeconds = 1800;
         reportUrl = null;
         reportToken = null;
-
         for (int index = 0; index < args.Length; index++)
         {
             if (String.Equals(args[index], "--quiet", StringComparison.OrdinalIgnoreCase))
             {
                 quiet = true;
+            }
+            else if (String.Equals(args[index], "--legacy-firewall", StringComparison.OrdinalIgnoreCase))
+            {
+                legacyFirewall = true;
+            }
+            else if (String.Equals(args[index], "--embedded-task", StringComparison.OrdinalIgnoreCase))
+            {
+                embeddedTask = true;
+            }
+            else if (String.Equals(args[index], "--task-bat", StringComparison.OrdinalIgnoreCase))
+            {
+                if (taskBatPath != null || index + 1 >= args.Length ||
+                    args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                taskBatPath = args[++index];
+            }
+            else if (String.Equals(args[index], "--task-name", StringComparison.OrdinalIgnoreCase))
+            {
+                if (taskName != null || index + 1 >= args.Length ||
+                    args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                taskName = args[++index];
+            }
+            else if (args[index].StartsWith("--task-timeout=", StringComparison.OrdinalIgnoreCase))
+            {
+                string value = args[index].Substring("--task-timeout=".Length);
+                if (!Int32.TryParse(value, out taskTimeoutSeconds) ||
+                    taskTimeoutSeconds < 1 ||
+                    taskTimeoutSeconds > 86400)
+                {
+                    return false;
+                }
             }
             else if (String.Equals(args[index], "--configure-reporting", StringComparison.OrdinalIgnoreCase))
             {
@@ -279,7 +410,222 @@ internal static class Program
         {
             return false;
         }
+        if (taskName != null && taskBatPath == null && !embeddedTask)
+        {
+            return false;
+        }
+        if (legacyFirewall && taskBatPath != null)
+        {
+            return false;
+        }
+        if (legacyFirewall && embeddedTask)
+        {
+            return false;
+        }
+        if (taskBatPath != null && embeddedTask)
+        {
+            return false;
+        }
+        if (taskBatPath != null)
+        {
+            taskName = String.IsNullOrWhiteSpace(taskName)
+                ? Path.GetFileNameWithoutExtension(taskBatPath)
+                : taskName.Trim();
+            if (taskName.Length == 0)
+            {
+                return false;
+            }
+        }
         return !configureReporting || reportUrl != null;
+    }
+
+    private static bool HasEmbeddedTask()
+    {
+        Assembly assembly = Assembly.GetExecutingAssembly();
+        return assembly.GetManifestResourceNames()
+            .Any(name => String.Equals(name, EmbeddedTaskBatResource, StringComparison.OrdinalIgnoreCase) ||
+                         String.Equals(name, EmbeddedTaskCmdResource, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static int ExecuteEmbeddedTask(ref string taskName, int timeoutSeconds)
+    {
+        Assembly assembly = Assembly.GetExecutingAssembly();
+        string[] resourceNames = assembly.GetManifestResourceNames();
+        string taskResource = resourceNames.FirstOrDefault(name =>
+            String.Equals(name, EmbeddedTaskBatResource, StringComparison.OrdinalIgnoreCase));
+        if (taskResource == null)
+        {
+            taskResource = resourceNames.FirstOrDefault(name =>
+                String.Equals(name, EmbeddedTaskCmdResource, StringComparison.OrdinalIgnoreCase));
+        }
+        if (taskResource == null)
+        {
+            throw new InvalidDataException("This executable does not contain an embedded task.");
+        }
+
+        string packageDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "StudyNote", "TaskRunner", "Packages",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(packageDirectory);
+
+        try
+        {
+            foreach (string resourceName in resourceNames)
+            {
+                if (!resourceName.StartsWith(EmbeddedTaskPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string relativePath = resourceName.Substring(EmbeddedTaskPrefix.Length)
+                    .Replace('/', Path.DirectorySeparatorChar)
+                    .Replace('\\', Path.DirectorySeparatorChar);
+                if (relativePath.Length == 0 ||
+                    relativePath.Split(new[] { Path.DirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries)
+                        .Contains(".."))
+                {
+                    continue;
+                }
+
+                string targetPath = Path.GetFullPath(Path.Combine(packageDirectory, relativePath));
+                if (!targetPath.StartsWith(
+                        packageDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string targetDirectory = Path.GetDirectoryName(targetPath);
+                if (!Directory.Exists(targetDirectory))
+                {
+                    Directory.CreateDirectory(targetDirectory);
+                }
+                using (Stream source = assembly.GetManifestResourceStream(resourceName))
+                using (FileStream target = new FileStream(targetPath, FileMode.Create, FileAccess.Write))
+                {
+                    source.CopyTo(target);
+                }
+            }
+
+            string taskNamePath = Path.Combine(packageDirectory, "task-name.txt");
+            if (File.Exists(taskNamePath))
+            {
+                string embeddedName = File.ReadAllText(taskNamePath, Encoding.UTF8).Trim();
+                if (embeddedName.Length > 0)
+                {
+                    taskName = embeddedName.Length <= 100
+                        ? embeddedName
+                        : embeddedName.Substring(0, 100);
+                }
+            }
+            if (String.IsNullOrWhiteSpace(taskName))
+            {
+                taskName = Path.GetFileNameWithoutExtension(taskResource);
+            }
+
+            string taskBatPath = Path.Combine(
+                packageDirectory,
+                taskResource.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+                    ? "task.cmd"
+                    : "task.bat");
+            return ExecuteBatchTask(taskBatPath, timeoutSeconds);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(packageDirectory))
+                {
+                    Directory.Delete(packageDirectory, true);
+                }
+            }
+            catch (Exception exception)
+            {
+                Logger.Write("WARNING: Could not remove temporary embedded task directory: {0}", exception.Message);
+            }
+        }
+    }
+
+    private static int ExecuteBatchTask(string taskBatPath, int timeoutSeconds)
+    {
+        taskBatPath = taskBatPath == null ? String.Empty : taskBatPath.Trim();
+        if (taskBatPath.Length == 0)
+        {
+            throw new InvalidDataException("The task batch file path is required.");
+        }
+
+        taskBatPath = Path.GetFullPath(taskBatPath);
+        if (!File.Exists(taskBatPath))
+        {
+            throw new FileNotFoundException("The task batch file was not found.", taskBatPath);
+        }
+        string extension = Path.GetExtension(taskBatPath);
+        if (!String.Equals(extension, ".bat", StringComparison.OrdinalIgnoreCase) &&
+            !String.Equals(extension, ".cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("The task file must be a .bat or .cmd file.");
+        }
+
+        Logger.Write("Starting batch task: {0}", taskBatPath);
+        System.Diagnostics.ProcessStartInfo startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Arguments = "/d /c call \"" + taskBatPath.Replace("\"", "\"\"") + "\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Path.GetDirectoryName(taskBatPath)
+        };
+
+        StringBuilder standardOutput = new StringBuilder();
+        StringBuilder standardError = new StringBuilder();
+        using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(startInfo))
+        {
+            process.OutputDataReceived += delegate(object sender, System.Diagnostics.DataReceivedEventArgs eventArgs)
+            {
+                if (eventArgs.Data != null)
+                {
+                    standardOutput.AppendLine(eventArgs.Data);
+                }
+            };
+            process.ErrorDataReceived += delegate(object sender, System.Diagnostics.DataReceivedEventArgs eventArgs)
+            {
+                if (eventArgs.Data != null)
+                {
+                    standardError.AppendLine(eventArgs.Data);
+                }
+            };
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            if (!process.WaitForExit(timeoutSeconds * 1000))
+            {
+                try
+                {
+                    process.Kill();
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                process.WaitForExit();
+                throw new TimeoutException(
+                    "The batch task exceeded its " + timeoutSeconds + "-second timeout.");
+            }
+
+            process.WaitForExit();
+            Logger.Write("Batch task exit code: {0}", process.ExitCode);
+            if (standardOutput.Length > 0)
+            {
+                Logger.Write("Batch task stdout:\n{0}", standardOutput.ToString().TrimEnd());
+            }
+            if (standardError.Length > 0)
+            {
+                Logger.Write("Batch task stderr:\n{0}", standardError.ToString().TrimEnd());
+            }
+            return process.ExitCode;
+        }
     }
 
     private static string LoadEmbeddedReportUrl()
