@@ -17,6 +17,7 @@ using System.Windows.Forms;
 
 internal static class Program
 {
+    // 版本号必须与 ThreatIntelFirewallTool.nuspec 中的 <version> 保持一致。
     private const string ToolVersion = "3.0.0";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
@@ -24,6 +25,7 @@ internal static class Program
     private const string EmbeddedTaskBatResource = "StudyNoteTaskPackage/task.bat";
     private const string EmbeddedTaskCmdResource = "StudyNoteTaskPackage/task.cmd";
     private const string SeewoRegistrySubkey = @"SOFTWARE\SeewoServiceIot";
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -56,6 +58,7 @@ internal static class Program
             return 2;
         }
 
+        // 未指定外部脚本时默认运行 EXE 内嵌的任务包。
         if (!configureReporting && !embeddedTask && taskBatPath == null)
         {
             embeddedTask = HasEmbeddedTask();
@@ -74,6 +77,7 @@ internal static class Program
         bool taskCompleted = false;
         try
         {
+            // 任务可能修改系统设置，因此必须以管理员身份运行。
             Logger.Initialize();
             if (!IsAdministrator())
             {
@@ -119,6 +123,7 @@ internal static class Program
                     }
                 }
 
+                // 统一检查任务退出码，并在成功或失败后向后台报告。
                 int exitCode = embeddedTask
                     ? ExecuteEmbeddedTask(ref taskName, taskTimeoutSeconds)
                     : ExecuteBatchTask(taskBatPath, taskTimeoutSeconds);
@@ -228,6 +233,7 @@ internal static class Program
         taskTimeoutSeconds = 1800;
         reportUrl = null;
         reportToken = null;
+        // 只接受已知参数，并在解析阶段拒绝冲突或不完整的任务配置。
         for (int index = 0; index < args.Length; index++)
         {
             if (String.Equals(args[index], "--quiet", StringComparison.OrdinalIgnoreCase))
@@ -367,6 +373,7 @@ internal static class Program
             throw new InvalidDataException("This executable does not contain an embedded task.");
         }
 
+        // 先解压到独立临时目录，保留任务包的相对目录结构供脚本访问。
         string packageDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "StudyNote", "TaskRunner", "Packages",
@@ -393,6 +400,7 @@ internal static class Program
                 }
 
                 string targetPath = Path.GetFullPath(Path.Combine(packageDirectory, relativePath));
+                // 拒绝越出临时目录的资源路径，避免写入任务目录以外的位置。
                 if (!targetPath.StartsWith(
                         packageDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
                         StringComparison.OrdinalIgnoreCase))
@@ -472,6 +480,7 @@ internal static class Program
         }
 
         Logger.Write("Starting batch task: {0}", taskBatPath);
+        // 通过系统 cmd 执行脚本；异步读取输出，避免输出缓冲区阻塞子进程。
         System.Diagnostics.ProcessStartInfo startInfo = new System.Diagnostics.ProcessStartInfo
         {
             FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
@@ -554,6 +563,7 @@ internal static class Program
 
         try
         {
+            // 先写入同目录临时文件再替换，避免中断时留下半份令牌配置。
             using (FileStream stream = new FileStream(
                 temporaryPath,
                 FileMode.CreateNew,
@@ -603,6 +613,7 @@ internal static class Program
             return null;
         }
 
+        // 每次读取时重新收紧 ACL，避免配置文件权限被意外放宽。
         File.SetAccessControl(path, CreateReportingConfigSecurity());
         Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using (StreamReader reader = new StreamReader(path, Encoding.UTF8, true))
@@ -667,6 +678,7 @@ internal static class Program
 
     private static FileSecurity CreateReportingConfigSecurity()
     {
+        // 令牌仅允许 SYSTEM 和本机管理员读取或修改。
         FileSecurity security = new FileSecurity();
         security.SetAccessRuleProtection(true, false);
         security.AddAccessRule(new FileSystemAccessRule(
@@ -682,6 +694,7 @@ internal static class Program
 
     private static void SendReport(ReportingConfiguration configuration, string status, string message)
     {
+        // 上报设备身份、执行结果和网络适配器信息，认证令牌只放在 Authorization 头中。
         DeviceNetworkInfo device = GetDeviceNetworkInfo();
         Dictionary<string, object> report = new Dictionary<string, object>();
         report.Add("ip", device.IpAddress);
@@ -786,6 +799,7 @@ internal static class Program
 
     private static DeviceNetworkInfo GetDeviceNetworkInfo()
     {
+        // 有线网卡优先作为设备主地址；没有可用地址时再回退到无线网卡。
         NetworkAdapterInfo wired = GetNetworkAdapter(NetworkInterfaceType.Ethernet);
         NetworkAdapterInfo wireless = GetNetworkAdapter(NetworkInterfaceType.Wireless80211);
         NetworkAdapterInfo primary = GetPrimaryAdapter(wired, wireless);
@@ -807,6 +821,7 @@ internal static class Program
     private static NetworkAdapterInfo GetPrimaryAdapter(
         NetworkAdapterInfo wired, NetworkAdapterInfo wireless)
     {
+        // 优先选择非回环、非链路本地地址，再按有线优先级回退。
         if (wired != null && wired.Addresses.Any(IsUsablePrimaryAddress))
         {
             return wired;
@@ -914,6 +929,7 @@ internal static class Program
             }
         }
 
+        // 多个同类型网卡时优先选择已连接、有可用地址且配置了网关的网卡。
         return candidates
             .OrderByDescending(candidate => String.Equals(
                 candidate.Status,
@@ -928,6 +944,7 @@ internal static class Program
     {
         try
         {
+            // 希沃管家信息位于 32 位注册表视图；缺少备注不应阻止任务上报。
             using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
             using (RegistryKey key = machine.OpenSubKey(SeewoRegistrySubkey, false))
             {
@@ -992,6 +1009,7 @@ internal static class Program
 
     private static List<string> LoadValues(string resourceName)
     {
+        // 读取编译时嵌入的配置资源，例如后台上报接口地址。
         Assembly assembly = Assembly.GetExecutingAssembly();
         using (Stream stream = assembly.GetManifestResourceStream(resourceName))
         {
@@ -1124,6 +1142,7 @@ internal static class Program
 
         public static void Initialize()
         {
+            // 日志写入 ProgramData；报告配置文件另有限制访问权限。
             string directory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "StudyNote", "ThreatIntelFirewallTool");
