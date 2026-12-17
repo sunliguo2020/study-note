@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,7 +9,6 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Security;
 using System.Security.AccessControl;
-using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -19,18 +17,14 @@ using System.Windows.Forms;
 
 internal static class Program
 {
-    private const string RuleGroup = "StudyNote Threat Intel";
-    private const string RulePrefix = "StudyNote-ThreatIntel-IPv4-";
-    private const string BeginMarker = "# BEGIN StudyNote Threat Intel";
-    private const string EndMarker = "# END StudyNote Threat Intel";
-    private const int AddressesPerRule = 100;
-    private const string ToolVersion = "2.0.2";
+    // 版本号必须与 ThreatIntelFirewallTool.nuspec 中的 <version> 保持一致。
+    private const string ToolVersion = "3.0.0";
     private const string ReportEndpointPath = "/wp-json/study-note-seewo/v1/report";
     private const string ReportUrlResource = "ThreatIntelFirewallTool.report-url.txt";
+    private const string EmbeddedTaskPrefix = "StudyNoteTaskPackage/";
+    private const string EmbeddedTaskBatResource = "StudyNoteTaskPackage/task.bat";
+    private const string EmbeddedTaskCmdResource = "StudyNoteTaskPackage/task.cmd";
     private const string SeewoRegistrySubkey = @"SOFTWARE\SeewoServiceIot";
-    private static readonly Regex DomainPattern = new Regex(
-        @"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$",
-        RegexOptions.Compiled);
 
     [STAThread]
     private static int Main(string[] args)
@@ -38,6 +32,10 @@ internal static class Program
         bool quiet;
         bool configureReporting;
         bool useEmbeddedReportUrl;
+        bool embeddedTask;
+        string taskName;
+        string taskBatPath;
+        int taskTimeoutSeconds;
         string reportUrl;
         string reportToken;
         if (!TryParseArguments(
@@ -45,20 +43,42 @@ internal static class Program
             out quiet,
             out configureReporting,
             out useEmbeddedReportUrl,
+            out embeddedTask,
+            out taskName,
+            out taskBatPath,
+            out taskTimeoutSeconds,
             out reportUrl,
             out reportToken))
         {
             MessageBox.Show(
-                "Usage: StudyNoteThreatIntel.exe [--quiet] [--token=<32-character-token>]\n" +
-                "       StudyNoteThreatIntel.exe [--quiet] [--report-url <url> --report-token <token>]",
-                "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "Usage: StudyNoteTaskRunner.exe [--embedded-task] [--quiet]\n" +
+                "       StudyNoteTaskRunner.exe --task-bat <bat-path> [--task-name <name>] [--quiet]\n" +
+                "       [--token=<32-character-token>]",
+                "StudyNote Task Runner", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 2;
         }
 
+        // 未指定外部脚本时默认运行 EXE 内嵌的任务包。
+        if (!configureReporting && !embeddedTask && taskBatPath == null)
+        {
+            embeddedTask = HasEmbeddedTask();
+            if (!embeddedTask)
+            {
+                MessageBox.Show(
+                    "No embedded task package was found. Rebuild with TaskPackage\\task.bat or provide --task-bat.",
+                    "StudyNote Task Runner",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return 2;
+            }
+        }
+
         ReportingConfiguration reportingConfiguration = null;
-        bool configurationCompleted = false;
+        bool taskCompleted = false;
+        string taskOutput = String.Empty;
         try
         {
+            // 任务可能修改系统设置，因此必须以管理员身份运行。
             Logger.Initialize();
             if (!IsAdministrator())
             {
@@ -80,90 +100,82 @@ internal static class Program
                 {
                     MessageBox.Show(
                         "Backend reporting configuration saved. Log: " + Logger.LogPath,
-                        "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        "StudyNote Task Runner", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 return 0;
             }
 
             reportingConfiguration = LoadReportingConfiguration();
-            List<string> addresses = LoadValues("ThreatIntelFirewallTool.firewall-ips.txt");
-            List<string> domains = LoadValues("ThreatIntelFirewallTool.hosts-domains.txt");
-            List<string> domainsToRemove = LoadValues("ThreatIntelFirewallTool.hosts-remove.txt");
-            ValidateIndicators(addresses, domains, domainsToRemove);
-
-            List<string> domainsToApply = domains
-                .Where(domain => !domainsToRemove.Contains(domain, StringComparer.OrdinalIgnoreCase))
-                .ToList();
-
-            string hostsPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                "System32", "drivers", "etc", "hosts");
-            PreparedHosts preparedHosts = PrepareHostsUpdate(hostsPath, domains, domainsToRemove);
-
-            Logger.Write("Starting configuration: {0} unique IPs, {1} domains, {2} domains excluded from the managed block.",
-                addresses.Count, domainsToApply.Count, domainsToRemove.Count);
-            if (domainsToApply.Contains("github.com", StringComparer.OrdinalIgnoreCase))
+            if (embeddedTask || taskBatPath != null)
             {
-                Logger.Write("WARNING: github.com is in the hosts list and will be redirected to 127.0.0.1.");
-            }
-            if (!quiet)
-            {
-                string domainWarning = domainsToApply.Contains("github.com", StringComparer.OrdinalIgnoreCase)
-                    ? " The list includes github.com, which will be redirected to 127.0.0.1."
-                    : String.Empty;
-                DialogResult result = MessageBox.Show(
-                    "This will enable Windows Firewall for all profiles, replace only this tool's firewall rules, " +
-                    "and update the Windows hosts file to redirect " + domainsToApply.Count +
-                    " domains to 127.0.0.1." + domainWarning +
-                    " A timestamped hosts backup will be created. Continue?",
-                    "Apply threat-intelligence indicators",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                if (result != DialogResult.Yes)
+                if (!quiet)
                 {
-                    Logger.Write("Cancelled by user.");
-                    return 0;
-                }
-            }
-
-            try
-            {
-                ApplyFirewallRules(addresses);
-                CommitHostsUpdate(preparedHosts);
-            }
-            finally
-            {
-                preparedHosts.CleanUpTemporaryFile();
-            }
-
-            configurationCompleted = true;
-            Logger.Write("Configuration completed successfully.");
-            if (reportingConfiguration != null)
-            {
-                try
-                {
-                    SendReport(reportingConfiguration, "completed", "Threat blocking completed successfully.");
-                }
-                catch (Exception reportException)
-                {
-                    Logger.Write("ERROR: Threat blocking completed, but the backend report failed: {0}", reportException);
-                    if (!quiet)
+                    DialogResult result = MessageBox.Show(
+                        "This will execute " + (embeddedTask ? "the task embedded in this program" : "the task batch file:\n" + taskBatPath) +
+                        "\n\nContinue?",
+                        "Run batch task",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (result != DialogResult.Yes)
                     {
-                        MessageBox.Show(
-                            "Threat blocking completed, but the backend report failed. See log: " + Logger.LogPath,
-                            "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        Logger.Write("Batch task cancelled by user.");
+                        return 0;
                     }
-                    return 3;
                 }
+
+                // 统一检查任务退出码，并在成功或失败后向后台报告。
+                int exitCode = embeddedTask
+                    ? ExecuteEmbeddedTask(ref taskName, taskTimeoutSeconds, out taskOutput)
+                    : ExecuteBatchTask(taskBatPath, taskTimeoutSeconds, out taskOutput);
+                taskCompleted = exitCode == 0;
+                string summary = exitCode == 0
+                    ? "Task \"" + taskName + "\" completed successfully."
+                    : "Task \"" + taskName + "\" failed with batch exit code " + exitCode + ".";
+
+                if (exitCode != 0)
+                {
+                    throw new InvalidOperationException(summary);
+                }
+
+                string message = FormatTaskReportMessage(summary, taskOutput);
+                Logger.Write("{0}", message);
+                if (reportingConfiguration != null)
+                {
+                    try
+                    {
+                        SendReport(reportingConfiguration, "completed", message);
+                    }
+                    catch (Exception reportException)
+                    {
+                        Logger.Write("ERROR: Task completed, but the backend report failed: {0}", reportException);
+                        if (!quiet)
+                        {
+                            MessageBox.Show(
+                                "Task completed, but the backend report failed. See log: " + Logger.LogPath,
+                                "StudyNote Task Runner",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        }
+                        return 3;
+                    }
+                }
+                if (!quiet)
+                {
+                    MessageBox.Show(
+                        "Task completed. Log: " + Logger.LogPath,
+                        "StudyNote Task Runner",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                return 0;
             }
-            if (!quiet)
-            {
-                MessageBox.Show("Configuration completed. Log: " + Logger.LogPath,
-                    "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            return 0;
+
+            throw new InvalidOperationException("No task was selected.");
         }
         catch (Exception exception)
         {
+            string failureMessage = FormatTaskReportMessage(exception.Message, taskOutput);
             bool logged = false;
             try
             {
@@ -174,17 +186,17 @@ internal static class Program
             {
             }
 
-            if (!configurationCompleted && reportingConfiguration != null && Logger.IsInitialized)
+            if (!taskCompleted && reportingConfiguration != null && Logger.IsInitialized)
             {
                 try
                 {
-                    SendReport(reportingConfiguration, "failed", exception.Message);
+                    SendReport(reportingConfiguration, "failed", failureMessage);
                 }
                 catch (Exception reportException)
                 {
                     try
                     {
-                        Logger.Write("ERROR: The failed configuration could not be reported to the backend: {0}",
+                        Logger.Write("ERROR: The failed task could not be reported to the backend: {0}",
                             reportException);
                     }
                     catch
@@ -196,8 +208,8 @@ internal static class Program
             if (!quiet || !logged)
             {
                 MessageBox.Show(
-                    "Configuration failed. " + (logged ? "See log: " + Logger.LogPath : exception.Message),
-                    "StudyNote Threat Intel", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    "Task failed. " + (logged ? "See log: " + Logger.LogPath : exception.Message),
+                    "StudyNote Task Runner", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             return 1;
         }
@@ -208,20 +220,60 @@ internal static class Program
         out bool quiet,
         out bool configureReporting,
         out bool useEmbeddedReportUrl,
+        out bool embeddedTask,
+        out string taskName,
+        out string taskBatPath,
+        out int taskTimeoutSeconds,
         out string reportUrl,
         out string reportToken)
     {
         quiet = false;
         configureReporting = false;
         useEmbeddedReportUrl = false;
+        embeddedTask = false;
+        taskName = null;
+        taskBatPath = null;
+        taskTimeoutSeconds = 1800;
         reportUrl = null;
         reportToken = null;
-
+        // 只接受已知参数，并在解析阶段拒绝冲突或不完整的任务配置。
         for (int index = 0; index < args.Length; index++)
         {
             if (String.Equals(args[index], "--quiet", StringComparison.OrdinalIgnoreCase))
             {
                 quiet = true;
+            }
+            else if (String.Equals(args[index], "--embedded-task", StringComparison.OrdinalIgnoreCase))
+            {
+                embeddedTask = true;
+            }
+            else if (String.Equals(args[index], "--task-bat", StringComparison.OrdinalIgnoreCase))
+            {
+                if (taskBatPath != null || index + 1 >= args.Length ||
+                    args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                taskBatPath = args[++index];
+            }
+            else if (String.Equals(args[index], "--task-name", StringComparison.OrdinalIgnoreCase))
+            {
+                if (taskName != null || index + 1 >= args.Length ||
+                    args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                taskName = args[++index];
+            }
+            else if (args[index].StartsWith("--task-timeout=", StringComparison.OrdinalIgnoreCase))
+            {
+                string value = args[index].Substring("--task-timeout=".Length);
+                if (!Int32.TryParse(value, out taskTimeoutSeconds) ||
+                    taskTimeoutSeconds < 1 ||
+                    taskTimeoutSeconds > 86400)
+                {
+                    return false;
+                }
             }
             else if (String.Equals(args[index], "--configure-reporting", StringComparison.OrdinalIgnoreCase))
             {
@@ -279,7 +331,268 @@ internal static class Program
         {
             return false;
         }
+        if (taskName != null && taskBatPath == null && !embeddedTask)
+        {
+            return false;
+        }
+        if (taskBatPath != null && embeddedTask)
+        {
+            return false;
+        }
+        if (taskBatPath != null)
+        {
+            taskName = String.IsNullOrWhiteSpace(taskName)
+                ? Path.GetFileNameWithoutExtension(taskBatPath)
+                : taskName.Trim();
+            if (taskName.Length == 0)
+            {
+                return false;
+            }
+        }
         return !configureReporting || reportUrl != null;
+    }
+
+    private static bool HasEmbeddedTask()
+    {
+        Assembly assembly = Assembly.GetExecutingAssembly();
+        return assembly.GetManifestResourceNames()
+            .Any(name => String.Equals(name, EmbeddedTaskBatResource, StringComparison.OrdinalIgnoreCase) ||
+                         String.Equals(name, EmbeddedTaskCmdResource, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static int ExecuteEmbeddedTask(ref string taskName, int timeoutSeconds, out string taskOutput)
+    {
+        taskOutput = String.Empty;
+        Assembly assembly = Assembly.GetExecutingAssembly();
+        string[] resourceNames = assembly.GetManifestResourceNames();
+        string taskResource = resourceNames.FirstOrDefault(name =>
+            String.Equals(name, EmbeddedTaskBatResource, StringComparison.OrdinalIgnoreCase));
+        if (taskResource == null)
+        {
+            taskResource = resourceNames.FirstOrDefault(name =>
+                String.Equals(name, EmbeddedTaskCmdResource, StringComparison.OrdinalIgnoreCase));
+        }
+        if (taskResource == null)
+        {
+            throw new InvalidDataException("This executable does not contain an embedded task.");
+        }
+
+        // 先解压到独立临时目录，保留任务包的相对目录结构供脚本访问。
+        string packageDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "StudyNote", "TaskRunner", "Packages",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(packageDirectory);
+
+        try
+        {
+            foreach (string resourceName in resourceNames)
+            {
+                if (!resourceName.StartsWith(EmbeddedTaskPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string relativePath = resourceName.Substring(EmbeddedTaskPrefix.Length)
+                    .Replace('/', Path.DirectorySeparatorChar)
+                    .Replace('\\', Path.DirectorySeparatorChar);
+                if (relativePath.Length == 0 ||
+                    relativePath.Split(new[] { Path.DirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries)
+                        .Contains(".."))
+                {
+                    continue;
+                }
+
+                string targetPath = Path.GetFullPath(Path.Combine(packageDirectory, relativePath));
+                // 拒绝越出临时目录的资源路径，避免写入任务目录以外的位置。
+                if (!targetPath.StartsWith(
+                        packageDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string targetDirectory = Path.GetDirectoryName(targetPath);
+                if (!Directory.Exists(targetDirectory))
+                {
+                    Directory.CreateDirectory(targetDirectory);
+                }
+                using (Stream source = assembly.GetManifestResourceStream(resourceName))
+                using (FileStream target = new FileStream(targetPath, FileMode.Create, FileAccess.Write))
+                {
+                    source.CopyTo(target);
+                }
+            }
+
+            string taskNamePath = Path.Combine(packageDirectory, "task-name.txt");
+            if (File.Exists(taskNamePath))
+            {
+                string embeddedName = File.ReadAllText(taskNamePath, Encoding.UTF8).Trim();
+                if (embeddedName.Length > 0)
+                {
+                    taskName = embeddedName.Length <= 100
+                        ? embeddedName
+                        : embeddedName.Substring(0, 100);
+                }
+            }
+            if (String.IsNullOrWhiteSpace(taskName))
+            {
+                taskName = Path.GetFileNameWithoutExtension(taskResource);
+            }
+
+            string taskBatPath = Path.Combine(
+                packageDirectory,
+                taskResource.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+                    ? "task.cmd"
+                    : "task.bat");
+            return ExecuteBatchTask(taskBatPath, timeoutSeconds, out taskOutput);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(packageDirectory))
+                {
+                    Directory.Delete(packageDirectory, true);
+                }
+            }
+            catch (Exception exception)
+            {
+                Logger.Write("WARNING: Could not remove temporary embedded task directory: {0}", exception.Message);
+            }
+        }
+    }
+
+    private static int ExecuteBatchTask(string taskBatPath, int timeoutSeconds, out string taskOutput)
+    {
+        taskOutput = String.Empty;
+        taskBatPath = taskBatPath == null ? String.Empty : taskBatPath.Trim();
+        if (taskBatPath.Length == 0)
+        {
+            throw new InvalidDataException("The task batch file path is required.");
+        }
+
+        taskBatPath = Path.GetFullPath(taskBatPath);
+        if (!File.Exists(taskBatPath))
+        {
+            throw new FileNotFoundException("The task batch file was not found.", taskBatPath);
+        }
+        string extension = Path.GetExtension(taskBatPath);
+        if (!String.Equals(extension, ".bat", StringComparison.OrdinalIgnoreCase) &&
+            !String.Equals(extension, ".cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("The task file must be a .bat or .cmd file.");
+        }
+
+        Logger.Write("Starting batch task: {0}", taskBatPath);
+        // 通过系统 cmd 执行脚本；异步读取输出，避免输出缓冲区阻塞子进程。
+        System.Diagnostics.ProcessStartInfo startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Arguments = "/d /c call \"" + taskBatPath.Replace("\"", "\"\"") + "\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = Path.GetDirectoryName(taskBatPath)
+        };
+
+        StringBuilder standardOutput = new StringBuilder();
+        StringBuilder standardError = new StringBuilder();
+        using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(startInfo))
+        {
+            process.OutputDataReceived += delegate(object sender, System.Diagnostics.DataReceivedEventArgs eventArgs)
+            {
+                if (eventArgs.Data != null)
+                {
+                    standardOutput.AppendLine(eventArgs.Data);
+                }
+            };
+            process.ErrorDataReceived += delegate(object sender, System.Diagnostics.DataReceivedEventArgs eventArgs)
+            {
+                if (eventArgs.Data != null)
+                {
+                    standardError.AppendLine(eventArgs.Data);
+                }
+            };
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            if (!process.WaitForExit(timeoutSeconds * 1000))
+            {
+                try
+                {
+                    process.Kill();
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                process.WaitForExit();
+                process.WaitForExit();
+                taskOutput = CombineTaskOutput(standardOutput, standardError);
+                throw new TimeoutException(
+                    "The batch task exceeded its " + timeoutSeconds + "-second timeout.");
+            }
+
+            process.WaitForExit();
+            taskOutput = CombineTaskOutput(standardOutput, standardError);
+            Logger.Write("Batch task exit code: {0}", process.ExitCode);
+            if (standardOutput.Length > 0)
+            {
+                Logger.Write("Batch task stdout:\n{0}", standardOutput.ToString().TrimEnd());
+            }
+            if (standardError.Length > 0)
+            {
+                Logger.Write("Batch task stderr:\n{0}", standardError.ToString().TrimEnd());
+            }
+            return process.ExitCode;
+        }
+    }
+
+    private static string CombineTaskOutput(StringBuilder standardOutput, StringBuilder standardError)
+    {
+        List<string> sections = new List<string>();
+        if (standardOutput.Length > 0)
+        {
+            sections.Add("stdout: " + standardOutput.ToString().Trim());
+        }
+        if (standardError.Length > 0)
+        {
+            sections.Add("stderr: " + standardError.ToString().Trim());
+        }
+        return String.Join(" | ", sections);
+    }
+
+    private static string FormatTaskReportMessage(string summary, string taskOutput)
+    {
+        const int maxMessageLength = 900;
+        const string outputPrefix = " Output: ";
+
+        summary = Regex.Replace(summary ?? String.Empty, @"\s+", " ").Trim();
+        taskOutput = Regex.Replace(taskOutput ?? String.Empty, @"\s+", " ").Trim();
+        if (summary.Length > maxMessageLength)
+        {
+            summary = summary.Substring(0, maxMessageLength);
+        }
+        if (taskOutput.Length == 0)
+        {
+            return summary;
+        }
+
+        int availableOutputLength = maxMessageLength - summary.Length - outputPrefix.Length;
+        if (availableOutputLength <= 0)
+        {
+            return summary;
+        }
+        if (taskOutput.Length > availableOutputLength)
+        {
+            taskOutput = availableOutputLength > 3
+                ? taskOutput.Substring(0, availableOutputLength - 3) + "..."
+                : taskOutput.Substring(0, availableOutputLength);
+        }
+        return summary + outputPrefix + taskOutput;
     }
 
     private static string LoadEmbeddedReportUrl()
@@ -304,6 +617,7 @@ internal static class Program
 
         try
         {
+            // 先写入同目录临时文件再替换，避免中断时留下半份令牌配置。
             using (FileStream stream = new FileStream(
                 temporaryPath,
                 FileMode.CreateNew,
@@ -353,6 +667,7 @@ internal static class Program
             return null;
         }
 
+        // 每次读取时重新收紧 ACL，避免配置文件权限被意外放宽。
         File.SetAccessControl(path, CreateReportingConfigSecurity());
         Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using (StreamReader reader = new StreamReader(path, Encoding.UTF8, true))
@@ -417,6 +732,7 @@ internal static class Program
 
     private static FileSecurity CreateReportingConfigSecurity()
     {
+        // 令牌仅允许 SYSTEM 和本机管理员读取或修改。
         FileSecurity security = new FileSecurity();
         security.SetAccessRuleProtection(true, false);
         security.AddAccessRule(new FileSystemAccessRule(
@@ -432,6 +748,7 @@ internal static class Program
 
     private static void SendReport(ReportingConfiguration configuration, string status, string message)
     {
+        // 上报设备身份、执行结果和网络适配器信息，认证令牌只放在 Authorization 头中。
         DeviceNetworkInfo device = GetDeviceNetworkInfo();
         Dictionary<string, object> report = new Dictionary<string, object>();
         report.Add("ip", device.IpAddress);
@@ -536,6 +853,7 @@ internal static class Program
 
     private static DeviceNetworkInfo GetDeviceNetworkInfo()
     {
+        // 有线网卡优先作为设备主地址；没有可用地址时再回退到无线网卡。
         NetworkAdapterInfo wired = GetNetworkAdapter(NetworkInterfaceType.Ethernet);
         NetworkAdapterInfo wireless = GetNetworkAdapter(NetworkInterfaceType.Wireless80211);
         NetworkAdapterInfo primary = GetPrimaryAdapter(wired, wireless);
@@ -557,6 +875,7 @@ internal static class Program
     private static NetworkAdapterInfo GetPrimaryAdapter(
         NetworkAdapterInfo wired, NetworkAdapterInfo wireless)
     {
+        // 优先选择非回环、非链路本地地址，再按有线优先级回退。
         if (wired != null && wired.Addresses.Any(IsUsablePrimaryAddress))
         {
             return wired;
@@ -664,6 +983,7 @@ internal static class Program
             }
         }
 
+        // 多个同类型网卡时优先选择已连接、有可用地址且配置了网关的网卡。
         return candidates
             .OrderByDescending(candidate => String.Equals(
                 candidate.Status,
@@ -678,6 +998,7 @@ internal static class Program
     {
         try
         {
+            // 希沃管家信息位于 32 位注册表视图；缺少备注不应阻止任务上报。
             using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
             using (RegistryKey key = machine.OpenSubKey(SeewoRegistrySubkey, false))
             {
@@ -742,12 +1063,13 @@ internal static class Program
 
     private static List<string> LoadValues(string resourceName)
     {
+        // 读取编译时嵌入的配置资源，例如后台上报接口地址。
         Assembly assembly = Assembly.GetExecutingAssembly();
         using (Stream stream = assembly.GetManifestResourceStream(resourceName))
         {
             if (stream == null)
             {
-                throw new InvalidOperationException("Embedded indicator resource is missing: " + resourceName);
+                throw new InvalidOperationException("Embedded resource is missing: " + resourceName);
             }
 
             using (StreamReader reader = new StreamReader(stream, Encoding.ASCII))
@@ -760,262 +1082,6 @@ internal static class Program
                     .ToList();
             }
         }
-    }
-
-    private static void ValidateIndicators(
-        IList<string> addresses, IList<string> domains, IList<string> domainsToRemove)
-    {
-        foreach (string value in addresses)
-        {
-            IPAddress address;
-            if (!IPAddress.TryParse(value, out address) || address.AddressFamily != AddressFamily.InterNetwork)
-            {
-                throw new InvalidDataException("Invalid IPv4 indicator: " + value);
-            }
-        }
-
-        foreach (string value in domains.Concat(domainsToRemove))
-        {
-            if (!DomainPattern.IsMatch(value))
-            {
-                throw new InvalidDataException("Invalid domain indicator: " + value);
-            }
-        }
-
-        if (addresses.Count == 0 || domains.Count == 0)
-        {
-            throw new InvalidDataException("The embedded indicator lists must not be empty.");
-        }
-    }
-
-    private static void ApplyFirewallRules(IList<string> addresses)
-    {
-        RunNetsh("advfirewall set allprofiles state on");
-
-        Type policyType = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
-        Type ruleType = Type.GetTypeFromProgID("HNetCfg.FWRule");
-        if (policyType == null || ruleType == null)
-        {
-            throw new InvalidOperationException("Windows Firewall COM interfaces are unavailable.");
-        }
-
-        object policyObject = Activator.CreateInstance(policyType);
-        dynamic policy = policyObject;
-        dynamic rules = policy.Rules;
-
-        List<string> oldRuleNames = new List<string>();
-        foreach (object item in (IEnumerable)rules)
-        {
-            dynamic existingRule = item;
-            if (String.Equals(Convert.ToString(existingRule.Grouping), RuleGroup, StringComparison.OrdinalIgnoreCase))
-            {
-                oldRuleNames.Add(Convert.ToString(existingRule.Name));
-            }
-        }
-
-        foreach (string oldRuleName in oldRuleNames)
-        {
-            rules.Remove(oldRuleName);
-        }
-        Logger.Write("Removed {0} existing rules in the tool-owned group.", oldRuleNames.Count);
-
-        int ruleIndex = 0;
-        for (int offset = 0; offset < addresses.Count; offset += AddressesPerRule)
-        {
-            List<string> chunk = addresses.Skip(offset).Take(AddressesPerRule).ToList();
-            object ruleObject = Activator.CreateInstance(ruleType);
-            dynamic rule = ruleObject;
-            rule.Name = RulePrefix + (++ruleIndex).ToString("D3");
-            rule.Description = "Outbound IP block list managed by StudyNote Threat Intel Tool.";
-            rule.Grouping = RuleGroup;
-            rule.Enabled = true;
-            rule.Direction = 2;
-            rule.Action = 0;
-            rule.Protocol = 256;
-            rule.RemoteAddresses = String.Join(",", chunk);
-            rule.InterfaceTypes = "All";
-            rule.Profiles = 2147483647;
-            rules.Add(rule);
-        }
-
-        Logger.Write("Created {0} outbound block rules.", ruleIndex);
-    }
-
-    private static void RunNetsh(string arguments)
-    {
-        string netshPath = Path.Combine(Environment.SystemDirectory, "netsh.exe");
-        System.Diagnostics.ProcessStartInfo startInfo = new System.Diagnostics.ProcessStartInfo
-        {
-            FileName = netshPath,
-            Arguments = arguments,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-
-        using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(startInfo))
-        {
-            string standardOutput = process.StandardOutput.ReadToEnd();
-            string standardError = process.StandardError.ReadToEnd();
-            process.WaitForExit();
-            if (process.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    "netsh failed with exit code " + process.ExitCode + ". " +
-                    standardOutput + " " + standardError);
-            }
-        }
-    }
-
-    private static PreparedHosts PrepareHostsUpdate(
-        string hostsPath, IList<string> domains, IList<string> domainsToRemove)
-    {
-        if (!File.Exists(hostsPath))
-        {
-            throw new FileNotFoundException("The Windows hosts file was not found.", hostsPath);
-        }
-
-        string contents;
-        Encoding encoding;
-        using (StreamReader reader = new StreamReader(hostsPath, Encoding.Default, true))
-        {
-            contents = reader.ReadToEnd();
-            encoding = reader.CurrentEncoding;
-        }
-
-        string newline = Regex.Match(contents, "\r\n|\n|\r").Value;
-        if (newline.Length == 0)
-        {
-            newline = Environment.NewLine;
-        }
-        bool hadTrailingNewline = contents.EndsWith("\r", StringComparison.Ordinal) ||
-                                  contents.EndsWith("\n", StringComparison.Ordinal);
-        string[] originalLines = Regex.Split(contents, "\r\n|\n|\r");
-        int lineCount = originalLines.Length;
-        if (hadTrailingNewline && lineCount > 0)
-        {
-            lineCount--;
-        }
-
-        List<string> lines = new List<string>();
-        int beginIndex = -1;
-        int endIndex = -1;
-        for (int index = 0; index < lineCount; index++)
-        {
-            string line = originalLines[index];
-            if (String.Equals(line, BeginMarker, StringComparison.Ordinal))
-            {
-                if (beginIndex >= 0)
-                {
-                    throw new InvalidDataException("Multiple managed hosts blocks were found.");
-                }
-                beginIndex = index;
-            }
-            else if (String.Equals(line, EndMarker, StringComparison.Ordinal))
-            {
-                if (endIndex >= 0)
-                {
-                    throw new InvalidDataException("Multiple managed hosts block endings were found.");
-                }
-                endIndex = index;
-            }
-        }
-
-        if ((beginIndex < 0) != (endIndex < 0) || beginIndex > endIndex)
-        {
-            throw new InvalidDataException("The managed hosts block is incomplete or malformed.");
-        }
-
-        HashSet<string> managedDomains = new HashSet<string>(domains, StringComparer.OrdinalIgnoreCase);
-        HashSet<string> removedDomains = new HashSet<string>(domainsToRemove, StringComparer.OrdinalIgnoreCase);
-        for (int index = 0; index < lineCount; index++)
-        {
-            if (beginIndex >= 0 && index >= beginIndex && index <= endIndex)
-            {
-                continue;
-            }
-
-            string updatedLine = RemoveManagedHostEntries(originalLines[index], managedDomains, removedDomains);
-            if (updatedLine != null)
-            {
-                lines.Add(updatedLine);
-            }
-        }
-
-        if (lines.Count > 0 && lines[lines.Count - 1].Length > 0)
-        {
-            lines.Add(String.Empty);
-        }
-        lines.Add(BeginMarker);
-        foreach (string domain in domains)
-        {
-            if (!removedDomains.Contains(domain))
-            {
-                lines.Add("127.0.0.1\t" + domain);
-            }
-        }
-        lines.Add(EndMarker);
-
-        string updatedContents = String.Join(newline, lines);
-        if (hadTrailingNewline)
-        {
-            updatedContents += newline;
-        }
-
-        return new PreparedHosts(hostsPath, updatedContents, encoding, contents);
-    }
-
-    private static string RemoveManagedHostEntries(
-        string line, ISet<string> managedDomains, ISet<string> removedDomains)
-    {
-        int commentIndex = line.IndexOf('#');
-        string entry = commentIndex >= 0 ? line.Substring(0, commentIndex) : line;
-        string comment = commentIndex >= 0 ? line.Substring(commentIndex) : String.Empty;
-        string[] fields = entry.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
-        if (fields.Length < 2)
-        {
-            return line;
-        }
-
-        IPAddress parsedAddress;
-        if (!IPAddress.TryParse(fields[0], out parsedAddress))
-        {
-            return line;
-        }
-
-        List<string> keptDomains = fields.Skip(1)
-            .Where(domain => !managedDomains.Contains(domain) && !removedDomains.Contains(domain))
-            .ToList();
-        if (keptDomains.Count == fields.Length - 1)
-        {
-            return line;
-        }
-        if (keptDomains.Count == 0)
-        {
-            return comment.Length > 0 ? comment : null;
-        }
-
-        return fields[0] + "\t" + String.Join(" ", keptDomains) +
-               (comment.Length > 0 ? "\t" + comment : String.Empty);
-    }
-
-    private static void CommitHostsUpdate(PreparedHosts prepared)
-    {
-        if (String.Equals(prepared.OriginalContents, prepared.UpdatedContents, StringComparison.Ordinal))
-        {
-            Logger.Write("Hosts file already matches the indicator list; no hosts write was needed.");
-            return;
-        }
-
-        string backupPath = prepared.HostsPath + ".backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff");
-        string temporaryPath = prepared.HostsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.Copy(prepared.HostsPath, backupPath, false);
-        prepared.TemporaryPath = temporaryPath;
-        File.WriteAllText(temporaryPath, prepared.UpdatedContents, prepared.Encoding);
-        File.Replace(temporaryPath, prepared.HostsPath, null);
-        prepared.TemporaryPath = null;
-        Logger.Write("Updated hosts file. Backup: {0}", backupPath);
     }
 
     private sealed class ReportingConfiguration
@@ -1123,31 +1189,6 @@ internal static class Program
         }
     }
 
-    private sealed class PreparedHosts
-    {
-        public readonly string HostsPath;
-        public readonly string UpdatedContents;
-        public readonly Encoding Encoding;
-        public readonly string OriginalContents;
-        public string TemporaryPath;
-
-        public PreparedHosts(string hostsPath, string updatedContents, Encoding encoding, string originalContents)
-        {
-            HostsPath = hostsPath;
-            UpdatedContents = updatedContents;
-            Encoding = encoding;
-            OriginalContents = originalContents;
-        }
-
-        public void CleanUpTemporaryFile()
-        {
-            if (TemporaryPath != null && File.Exists(TemporaryPath))
-            {
-                File.Delete(TemporaryPath);
-            }
-        }
-    }
-
     private static class Logger
     {
         public static string LogPath { get; private set; }
@@ -1155,6 +1196,7 @@ internal static class Program
 
         public static void Initialize()
         {
+            // 日志写入 ProgramData；报告配置文件另有限制访问权限。
             string directory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "StudyNote", "ThreatIntelFirewallTool");
